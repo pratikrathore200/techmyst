@@ -1,0 +1,77 @@
+LineslineslineslineslineslineslinesInitial commit - TECHMYST full rebuild
+
+# Conflicts:
+#	README.md
+
+# Please enter the commit message for your changes. Lines starting
+# with '#' will be ignored, and an empty message aborts the commit.
+#
+# interactive rebase in progress; onto 9d8031f
+# Last command done (1 command done):
+#    pick 3fae3a7 # Initial commit - TECHMYST full rebuild
+# No commands remaining.
+# You are currently rebasing branch 'main' on '9d8031f'.
+#
+# Changes to be committed:
+#	modified:   README.md
+#	new file:   backend/.env
+#	new file:   backend/.env.example
+#	new file:   backend/app/__pycache__/main.cpython-313.pyc
+#	new file:   backend/app/core/__pycache__/database.cpython-313.pyc
+#	new file:   backend/app/core/database.py
+#	new file:   backend/app/main.py
+#	new file:   backend/app/scanners/__pycache__/base.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/cors.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/fuzzer.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/headers.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/manager.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/secrets.cpython-313.pyc
+#	new file:   backend/app/scanners/__pycache__/subdomain.cpython-313.pyc
+#	new file:   backend/app/scanners/base.py
+#	new file:   backend/app/scanners/cors.py
+#	new file:   backend/app/scanners/fuzzer.py
+#	new file:   backend/app/scanners/headers.py
+#	new file:   backend/app/scanners/manager.py
+#	new file:   backend/app/scanners/secrets.py
+#	new file:   backend/app/scanners/subdomain.py
+#	new file:   backend/pytest.ini
+#	new file:   backend/requirements.txt
+#	new file:   backend/techmyst.db
+#	new file:   backend/tests/__pycache__/test_scanners.cpython-313-pytest-9.1.1.pyc
+#	new file:   backend/tests/test_scanners.py
+#	new file:   frontend/.env
+#	new file:   frontend/.env.example
+#	new file:   frontend/.gitignore
+#	new file:   frontend/.oxlintrc.json
+#	new file:   frontend/README.md
+#	new file:   frontend/index.html
+#	new file:   frontend/package-lock.json
+#	new file:   frontend/package.json
+#	new file:   frontend/public/favicon.svg
+#	new file:   frontend/public/icons.svg
+#	new file:   frontend/src/App.css
+#	new file:   frontend/src/App.jsx
+#	new file:   frontend/src/assets/hero.png
+#	new file:   frontend/src/assets/react.svg
+#	new file:   frontend/src/assets/vite.svg
+#	new file:   frontend/src/components/ChatbotWidget.jsx
+#	new file:   frontend/src/components/Footer.jsx
+#	new file:   frontend/src/components/Header.jsx
+#	new file:   frontend/src/components/ScannerTerminal.jsx
+#	new file:   frontend/src/context/AuthContext.jsx
+#	new file:   frontend/src/index.css
+#	new file:   frontend/src/main.jsx
+#	new file:   frontend/src/pages/Blog.jsx
+#	new file:   frontend/src/pages/BlogPost.jsx
+#	new file:   frontend/src/pages/Dashboard.jsx
+#	new file:   frontend/src/pages/Home.jsx
+#	new file:   frontend/src/pages/Login.jsx
+#	new file:   frontend/src/pages/News.jsx
+#	new file:   frontend/src/pages/Pricing.jsx
+#	new file:   frontend/src/pages/ScannerPage.jsx
+#	new file:   frontend/src/pages/Services.jsx
+#	new file:   frontend/src/pages/Signup.jsx
+#	new file:   frontend/src/pages/Tools.jsx
+#	new file:   frontend/vite.config.js
+#	new file:   package-lock.json
+#
