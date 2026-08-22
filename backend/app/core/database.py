@@ -1,0 +1,341 @@
+import os
+import sqlite3
+import logging
+from typing import Optional, Dict, Any, List
+from supabase import create_client, Client
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger("techmyst.database")
+
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+
+class TechMystDB:
+    def __init__(self):
+        self.use_supabase = bool(SUPABASE_URL and SUPABASE_KEY)
+        self.supabase_client: Optional[Client] = None
+        self.sqlite_conn_str = "techmyst.db"
+        
+        if self.use_supabase:
+            try:
+                self.supabase_client = create_client(SUPABASE_URL, SUPABASE_KEY)
+                logger.info("Database: Connected to Supabase client.")
+            except Exception as e:
+                logger.error(f"Database: Failed to connect to Supabase: {e}. Falling back to SQLite.")
+                self.use_supabase = False
+                
+        if not self.use_supabase:
+            logger.info("Database: Using local SQLite database (techmyst.db) for development.")
+            self._init_sqlite()
+
+    def _init_sqlite(self):
+        """Initializes the local SQLite database schema to mirror the Supabase tables."""
+        conn = sqlite3.connect(self.sqlite_conn_str)
+        cursor = conn.cursor()
+        
+        # Scans table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scans (
+            id TEXT PRIMARY KEY,
+            user_id TEXT,
+            tool_slug TEXT NOT NULL,
+            target TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            result TEXT, -- Stored as JSON string
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        
+        # SSRF callbacks table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ssrf_callbacks (
+            id TEXT PRIMARY KEY,
+            token TEXT UNIQUE NOT NULL,
+            user_id TEXT,
+            request_ip TEXT,
+            request_headers TEXT, -- JSON string
+            request_method TEXT,
+            request_body TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        
+        # Tools table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tools (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            slug TEXT UNIQUE NOT NULL,
+            category TEXT NOT NULL,
+            description TEXT NOT NULL,
+            url TEXT NOT NULL,
+            is_native BOOLEAN DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        
+        # Contact leads table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS contact_leads (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            subject TEXT,
+            message TEXT NOT NULL,
+            status TEXT DEFAULT 'new',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        
+        # Seed native tools if they don't exist
+        cursor.execute("SELECT COUNT(*) FROM tools")
+        if cursor.fetchone()[0] == 0:
+            native_tools = [
+                ("1", "Headers Checker", "headers-checker", "Security", "Analyze HTTP security headers and configurations.", "/tools/headers-checker", 1),
+                ("2", "Subdomain Enumerator", "subdomain-enumerator", "Security", "Find passive subdomains associated with a target domain.", "/tools/subdomain-enumerator", 1),
+                ("3", "Path Fuzzer", "directory-fuzzer", "Security", "Fuzz common directories and files to locate hidden endpoints.", "/tools/directory-fuzzer", 1),
+                ("4", "JS Secrets Scanner", "js-secrets-scanner", "Security", "Scan Javascript source files for exposed API keys and tokens.", "/tools/js-secrets-scanner", 1),
+                ("5", "CORS Checker", "cors-checker", "Security", "Evaluate server cross-origin policies for misconfigurations.", "/tools/cors-checker", 1),
+                ("6", "SSRF Collaborator", "ssrf-collaborator", "Security", "Receive and analyze server-side request callbacks.", "/tools/ssrf-collaborator", 1)
+            ]
+            cursor.executemany("INSERT INTO tools (id, name, slug, category, description, url, is_native) VALUES (?, ?, ?, ?, ?, ?, ?)", native_tools)
+            conn.commit()
+
+        conn.close()
+
+    def get_sqlite_conn(self):
+        return sqlite3.connect(self.sqlite_conn_str)
+
+    # Scans Operations
+    def create_scan(self, scan_id: str, tool_slug: str, target: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        if self.use_supabase:
+            data = {
+                "id": scan_id,
+                "tool_slug": tool_slug,
+                "target": target,
+                "status": "queued"
+            }
+            if user_id:
+                data["user_id"] = user_id
+            res = self.supabase_client.table("scans").insert(data).execute()
+            return res.data[0] if res.data else data
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO scans (id, user_id, tool_slug, target, status) VALUES (?, ?, ?, ?, 'queued')",
+                (scan_id, user_id, tool_slug, target)
+            )
+            conn.commit()
+            conn.close()
+            return {"id": scan_id, "user_id": user_id, "tool_slug": tool_slug, "target": target, "status": "queued"}
+
+    def update_scan(self, scan_id: str, status: str, result: Optional[Dict[str, Any]] = None) -> None:
+        if self.use_supabase:
+            data = {"status": status}
+            if result is not None:
+                data["result"] = result
+            self.supabase_client.table("scans").update(data).eq("id", scan_id).execute()
+        else:
+            import json
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            if result is not None:
+                cursor.execute(
+                    "UPDATE scans SET status = ?, result = ? WHERE id = ?",
+                    (status, json.dumps(result), scan_id)
+                )
+            else:
+                cursor.execute("UPDATE scans SET status = ? WHERE id = ?", (status, scan_id))
+            conn.commit()
+            conn.close()
+
+    def get_scan(self, scan_id: str) -> Optional[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self.supabase_client.table("scans").select("*").eq("id", scan_id).execute()
+            return res.data[0] if res.data else None
+        else:
+            import json
+            conn = self.get_sqlite_conn()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM scans WHERE id = ?", (scan_id,))
+            row = cursor.fetchone()
+            conn.close()
+            if row:
+                res_dict = dict(row)
+                if res_dict.get("result"):
+                    res_dict["result"] = json.loads(res_dict["result"])
+                return res_dict
+            return None
+
+    def get_scan_history(self, user_id: str) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self.supabase_client.table("scans").select("*").eq("user_id", user_id).order("created_at", desc=True).execute()
+            return res.data
+        else:
+            import json
+            conn = self.get_sqlite_conn()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM scans WHERE user_id = ? ORDER BY created_at DESC", (user_id,))
+            rows = cursor.fetchall()
+            conn.close()
+            history = []
+            for r in rows:
+                rd = dict(r)
+                if rd.get("result"):
+                    rd["result"] = json.loads(rd["result"])
+                history.append(rd)
+            return history
+
+    # SSRF Callback Operations
+    def create_ssrf_token(self, token_id: str, token: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        if self.use_supabase:
+            data = {"id": token_id, "token": token}
+            if user_id:
+                data["user_id"] = user_id
+            res = self.supabase_client.table("ssrf_callbacks").insert(data).execute()
+            return res.data[0] if res.data else data
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO ssrf_callbacks (id, token, user_id) VALUES (?, ?, ?)",
+                (token_id, token, user_id)
+            )
+            conn.commit()
+            conn.close()
+            return {"id": token_id, "token": token, "user_id": user_id}
+
+    def count_callbacks_in_last_hour(self, token: str) -> int:
+        if self.use_supabase:
+            # We can use RPC or query with filter
+            # For simplicity, filter by token and check count
+            # Since standard Supabase client count is easy:
+            res = self.supabase_client.table("ssrf_callbacks").select("id", count="exact").eq("token", token).execute()
+            return res.count or 0
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM ssrf_callbacks WHERE token = ? AND created_at >= datetime('now', '-1 hour')",
+                (token,)
+            )
+            count = cursor.fetchone()[0]
+            conn.close()
+            return count
+
+    def log_ssrf_callback(self, token: str, ip: str, method: str, headers: Dict[str, str], body: str) -> None:
+        import json
+        if self.use_supabase:
+            # Find the user_id for this token
+            res = self.supabase_client.table("ssrf_callbacks").select("user_id").eq("token", token).execute()
+            user_id = res.data[0].get("user_id") if res.data else None
+            
+            # Write a new record mapping request parameters
+            data = {
+                "token": token,
+                "request_ip": ip,
+                "request_method": method,
+                "request_headers": headers,
+                "request_body": body[:10000] # limit body size
+            }
+            if user_id:
+                data["user_id"] = user_id
+            self.supabase_client.table("ssrf_callbacks").insert(data).execute()
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            # Find user_id
+            cursor.execute("SELECT user_id FROM ssrf_callbacks WHERE token = ?", (token,))
+            row = cursor.fetchone()
+            user_id = row[0] if row else None
+            
+            import uuid
+            cursor.execute(
+                "INSERT INTO ssrf_callbacks (id, token, user_id, request_ip, request_headers, request_method, request_body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), token, user_id, ip, json.dumps(headers), method, body[:10000])
+            )
+            conn.commit()
+            conn.close()
+
+    def get_ssrf_callbacks(self, user_id: str) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self.supabase_client.table("ssrf_callbacks").select("*").eq("user_id", user_id).not_.is_("request_ip", "null").order("created_at", desc=True).execute()
+            return res.data
+        else:
+            import json
+            conn = self.get_sqlite_conn()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM ssrf_callbacks WHERE user_id = ? AND request_ip IS NOT NULL ORDER BY created_at DESC", (user_id,))
+            rows = cursor.fetchall()
+            conn.close()
+            callbacks = []
+            for r in rows:
+                rd = dict(r)
+                if rd.get("request_headers"):
+                    rd["request_headers"] = json.loads(rd["request_headers"])
+                callbacks.append(rd)
+            return callbacks
+
+    def purge_old_callbacks(self) -> int:
+        """Purges callbacks older than 30 days."""
+        if self.use_supabase:
+            # Delete filter in Supabase
+            # Since standard Supabase tables support filters:
+            # We can delete with raw sql or RPC or via API with a date string
+            # Let's write a mock/placeholder or filter delete
+            # Since RLS and service keys are needed, we can construct the date filter:
+            from datetime import datetime, timedelta
+            thirty_days_ago = (datetime.utcnow() - timedelta(days=30)).isoformat()
+            res = self.supabase_client.table("ssrf_callbacks").delete().lt("created_at", thirty_days_ago).execute()
+            return len(res.data) if res.data else 0
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM ssrf_callbacks WHERE created_at < datetime('now', '-30 days')")
+            deleted = cursor.rowcount
+            conn.commit()
+            conn.close()
+            return deleted
+
+    # Tools CRUD
+    def get_tools(self) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self.supabase_client.table("tools").select("*").execute()
+            return res.data
+        else:
+            conn = self.get_sqlite_conn()
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM tools")
+            rows = cursor.fetchall()
+            conn.close()
+            return [dict(r) for r in rows]
+
+    # Contact Lead Operation
+    def create_lead(self, name: str, email: str, subject: Optional[str], message: str) -> None:
+        import uuid
+        if self.use_supabase:
+            self.supabase_client.table("contact_leads").insert({
+                "name": name,
+                "email": email,
+                "subject": subject,
+                "message": message
+            }).execute()
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO contact_leads (id, name, email, subject, message) VALUES (?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), name, email, subject, message)
+            )
+            conn.commit()
+            conn.close()
+
+# Export singleton DB
+db = TechMystDB()

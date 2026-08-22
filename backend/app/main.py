@@ -1,0 +1,551 @@
+import os
+import time
+import uuid
+import hmac
+import hashlib
+import logging
+import httpx
+from typing import Dict, Any, List, Optional
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, Response, Header
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, EmailStr
+from dotenv import load_dotenv
+
+from .core.database import db
+from .scanners.manager import run_scan_background
+
+load_dotenv()
+
+# Initialize Logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("techmyst.api")
+
+app = FastAPI(
+    title="TechMyst API",
+    description="Backend API for TechMyst developer and security tools platform.",
+    version="1.0.0"
+)
+
+# CORS Configuration
+# Accept credentials for user auth (Supabase JWTs)
+origins = [
+    "http://localhost:5173",
+    "https://techmyst.netlify.app",
+    "https://techmyst.com",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Custom In-Memory Rate Limiting for Scan and API endpoints (to prevent abuse)
+# Key format: ip:endpoint -> [timestamps]
+RATE_LIMIT_STORE: Dict[str, List[float]] = {}
+
+def check_rate_limit(key: str, limit: int, window_seconds: int = 60):
+    """
+    Simple sliding window rate limiter.
+    """
+    now = time.time()
+    if key not in RATE_LIMIT_STORE:
+        RATE_LIMIT_STORE[key] = []
+    
+    # Remove expired timestamps
+    RATE_LIMIT_STORE[key] = [t for t in RATE_LIMIT_STORE[key] if now - t < window_seconds]
+    
+    if len(RATE_LIMIT_STORE[key]) >= limit:
+        return False
+        
+    RATE_LIMIT_STORE[key].append(now)
+    return True
+
+# --- API Models ---
+class ScanRequest(BaseModel):
+    target: str
+
+class ContactRequest(BaseModel):
+    name: str
+    email: EmailStr
+    subject: Optional[str] = None
+    message: str
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+class ChatRequest(BaseModel):
+    messages: List[ChatMessage]
+
+# --- Global Caches ---
+NEWS_CACHE: Dict[str, Any] = {"data": [], "expires_at": 0}
+OPENROUTER_MODELS_CACHE: Dict[str, Any] = {"models": [], "expires_at": 0}
+
+# --- Background Task: Periodic Cleanup ---
+@app.on_event("startup")
+async def startup_event():
+    # Run a quick purge of old SSRF callbacks on startup
+    try:
+        deleted = db.purge_old_callbacks()
+        logger.info(f"Database: Cleaned up {deleted} expired SSRF callbacks on startup.")
+    except Exception as e:
+        logger.error(f"Startup: Error running initial callback cleanup: {e}")
+
+# --- API Routes ---
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "healthy", "database": "supabase" if db.use_supabase else "sqlite"}
+
+# 1. Tools Directory Listing
+@app.get("/api/tools")
+def get_tools_list():
+    try:
+        tools = db.get_tools()
+        return {"success": True, "tools": tools}
+    except Exception as e:
+        logger.error(f"API Error fetching tools: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+# 2. Start Scan Endpoint
+@app.post("/api/scan/{tool_slug}")
+async def start_scan(
+    tool_slug: str,
+    request_data: ScanRequest,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    authorization: Optional[str] = Header(None)
+):
+    # Check if this tool exists
+    valid_slugs = ["headers-checker", "subdomain-enumerator", "directory-fuzzer", "js-secrets-scanner", "cors-checker"]
+    if tool_slug not in valid_slugs:
+        raise HTTPException(status_code=400, detail="Invalid scanner slug.")
+
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # Simple auth extraction from header (for local testing/Supabase JWT mapping)
+    user_id = None
+    if authorization and authorization.startswith("Bearer "):
+        # Real verification would decrypt JWT with Supabase secret,
+        # for this pass we can decode/parse user id or support anonymous
+        # We will assume a mock user ID for testing or allow anonymous
+        token = authorization.split(" ")[1]
+        # In mock mode, we accept the token string as user_id directly
+        if len(token) > 10:
+            user_id = token[:36] # simulate UUID length
+            
+    # Apply Rate Limiting: Free/Anon = 5 per minute, logged in = 20 per minute
+    limit = 20 if user_id else 5
+    rl_key = f"{client_ip}:{tool_slug}" if not user_id else f"{user_id}:{tool_slug}"
+    if not check_rate_limit(rl_key, limit=limit, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute before running another scan.")
+
+    # Generate Scan ID and queue background task
+    scan_id = str(uuid.uuid4())
+    try:
+        # Create scan record in database
+        db.create_scan(scan_id=scan_id, tool_slug=tool_slug, target=request_data.target, user_id=user_id)
+        # Schedule scanner background execution
+        background_tasks.add_task(run_scan_background, scan_id, tool_slug, request_data.target)
+        return {
+            "success": True,
+            "scan_id": scan_id,
+            "status": "queued",
+            "message": "Scan queued successfully."
+        }
+    except Exception as e:
+        logger.error(f"API Error creating scan: {e}")
+        raise HTTPException(status_code=500, detail="Failed to initialize scan.")
+
+# 3. Poll Scan Status
+@app.get("/api/scan/{scan_id}/status")
+def get_scan_status(scan_id: str):
+    scan = db.get_scan(scan_id)
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    return {
+        "success": True,
+        "scan_id": scan["id"],
+        "status": scan["status"],
+        "result": scan.get("result")
+    }
+
+# 4. User Scan History
+@app.get("/api/scan/history")
+def get_user_history(authorization: Optional[str] = Header(None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid authentication token.")
+    
+    # Retrieve user_id from token
+    user_id = authorization.split(" ")[1][:36]
+    try:
+        history = db.get_scan_history(user_id)
+        return {"success": True, "history": history}
+    except Exception as e:
+        logger.error(f"API Error fetching history: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch scan history.")
+
+# 5. Cached Hacker News Feed
+@app.get("/api/news")
+async def get_hacker_news():
+    now = time.time()
+    if NEWS_CACHE["expires_at"] > now and NEWS_CACHE["data"]:
+        return {"success": True, "source": "cache", "stories": NEWS_CACHE["data"]}
+
+    # Cache expired or empty, fetch new data from HN API
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            # 1. Fetch top stories list
+            top_ids_resp = await client.get("https://hacker-news.firebaseio.com/v0/topstories.json")
+            if top_ids_resp.status_code != 200:
+                raise Exception("Hacker News API returned error code")
+            
+            top_ids = top_ids_resp.json()[:15] # Top 15 stories
+            stories = []
+            
+            # 2. Fetch individual stories concurrently
+            async def fetch_story(story_id):
+                try:
+                    res = await client.get(f"https://hacker-news.firebaseio.com/v0/item/{story_id}.json")
+                    if res.status_code == 200:
+                        s_data = res.json()
+                        return {
+                            "id": story_id,
+                            "title": s_data.get("title"),
+                            "url": s_data.get("url", f"https://news.ycombinator.com/item?id={story_id}"),
+                            "score": s_data.get("score"),
+                            "by": s_data.get("by"),
+                            "time": s_data.get("time")
+                        }
+                except Exception:
+                    pass
+                return None
+
+            import asyncio
+            tasks = [fetch_story(s_id) for s_id in top_ids]
+            results = await asyncio.gather(*tasks)
+            stories = [r for r in results if r]
+            
+            # Update cache
+            NEWS_CACHE["data"] = stories
+            NEWS_CACHE["expires_at"] = now + 900 # 15 minutes cache
+            
+            return {"success": True, "source": "api", "stories": stories}
+    except Exception as e:
+        logger.error(f"Hacker News API fetch failed: {e}")
+        # Fallback to stale cache if available, or empty list
+        if NEWS_CACHE["data"]:
+            return {"success": True, "source": "stale_cache", "stories": NEWS_CACHE["data"]}
+        raise HTTPException(status_code=502, detail="Failed to fetch tech news feed from Hacker News.")
+
+# 6. SSRF Callback Listener (Public Callback Url)
+@app.api_route("/api/callback/{token}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"])
+async def ssrf_callback_handler(token: str, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # 1. Rate limit check per token (Max 100 callbacks per hour to prevent DB flooding)
+    # We query the DB for this token's callbacks count
+    try:
+        count = db.count_callbacks_in_last_hour(token)
+        if count >= 100:
+            logger.warning(f"SSRF callback token '{token}' rate limited. Count: {count}")
+            raise HTTPException(status_code=429, detail="Too many callback requests for this token.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error checking callback rate limit: {e}")
+        # Continue logging in case DB count fails, but log error
+
+    # 2. Extract request metadata
+    method = request.method
+    headers = dict(request.headers)
+    
+    # Read body safely
+    body = ""
+    try:
+        body_bytes = await request.body()
+        body = body_bytes.decode("utf-8", errors="replace")[:10000] # Cap body at 10KB
+    except Exception as e:
+        body = f"[Error reading body: {e}]"
+
+    # 3. Log callback to database
+    try:
+        db.log_ssrf_callback(token=token, ip=client_ip, method=method, headers=headers, body=body)
+        return {"status": "ok", "logged": True}
+    except Exception as e:
+        logger.error(f"Error logging SSRF callback for token '{token}': {e}")
+        raise HTTPException(status_code=500, detail="Database write failure.")
+
+# 7. Generate SSRF Collaborator URL
+@app.post("/api/scan/ssrf/generate")
+def generate_ssrf_url(authorization: Optional[str] = Header(None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+        
+    user_id = authorization.split(" ")[1][:36]
+    token = uuid.uuid4().hex # Random hex string
+    token_id = str(uuid.uuid4())
+    
+    try:
+        db.create_ssrf_token(token_id=token_id, token=token, user_id=user_id)
+        # Construct callback URL. In production this would point to the custom domain
+        base_api_url = os.getenv("API_BASE_URL", "http://localhost:8000")
+        callback_url = f"{base_api_url}/api/callback/{token}"
+        return {
+            "success": True,
+            "token": token,
+            "callback_url": callback_url
+        }
+    except Exception as e:
+        logger.error(f"Failed to generate SSRF URL: {e}")
+        raise HTTPException(status_code=500, detail="Failed to create collaborator callback.")
+
+# 8. Retrieve SSRF Callbacks
+@app.get("/api/scan/ssrf/history")
+def get_ssrf_history(authorization: Optional[str] = Header(None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+        
+    user_id = authorization.split(" ")[1][:36]
+    try:
+        callbacks = db.get_ssrf_callbacks(user_id)
+        return {"success": True, "callbacks": callbacks}
+    except Exception as e:
+        logger.error(f"Failed to retrieve SSRF history: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve collaborator logs.")
+
+# 9. Contact Form Leads
+@app.post("/api/contact")
+def receive_contact_lead(lead_data: ContactRequest):
+    try:
+        db.create_lead(
+            name=lead_data.name,
+            email=lead_data.email,
+            subject=lead_data.subject,
+            message=lead_data.message
+        )
+        return {"success": True, "message": "Your message was sent successfully."}
+    except Exception as e:
+        logger.error(f"Error saving contact lead: {e}")
+        raise HTTPException(status_code=500, detail="Failed to record submission.")
+
+# 10. OpenRouter AI Chatbot Endpoint with dynamic free models & fallbacks
+async def get_openrouter_free_models() -> List[str]:
+    """Queries OpenRouter API for free models, caching the result for 1 hour."""
+    now = time.time()
+    if OPENROUTER_MODELS_CACHE["expires_at"] > now and OPENROUTER_MODELS_CACHE["models"]:
+        return OPENROUTER_MODELS_CACHE["models"]
+        
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get("https://openrouter.ai/api/v1/models")
+            if res.status_code == 200:
+                data = res.json()
+                models_data = data.get("data", [])
+                
+                # Filter for free models: pricing.prompt == 0 and pricing.completion == 0
+                # OpenRouter API pricing is returned as float-like numbers or strings (e.g. 0 or "0")
+                free_models = []
+                for m in models_data:
+                    pricing = m.get("pricing", {})
+                    # Read prompt & completion cost, convert to float for safety
+                    try:
+                        p_cost = float(pricing.get("prompt", 0))
+                        c_cost = float(pricing.get("completion", 0))
+                        if p_cost == 0.0 and c_cost == 0.0:
+                            free_models.append(m.get("id"))
+                    except (ValueError, TypeError):
+                        pass
+                
+                # Prioritize faster/smaller models if they exist in the free list
+                priorities = ["nemotron-3-8b", "llama-3", "gemma-2", "mistral-7b"]
+                sorted_free_models = []
+                
+                for p in priorities:
+                    for fm in free_models:
+                        if p in fm.lower() and fm not in sorted_free_models:
+                            sorted_free_models.append(fm)
+                            
+                # Add remaining free models
+                for fm in free_models:
+                    if fm not in sorted_free_models:
+                        sorted_free_models.append(fm)
+                        
+                if sorted_free_models:
+                    OPENROUTER_MODELS_CACHE["models"] = sorted_free_models
+                    OPENROUTER_MODELS_CACHE["expires_at"] = now + 3600 # 1 hour cache
+                    logger.info(f"OpenRouter: Discovered {len(sorted_free_models)} free models.")
+                    return sorted_free_models
+    except Exception as e:
+        logger.error(f"OpenRouter: Failed to dynamically query models list: {e}")
+        
+    # Return default fallback models list if API is unreachable
+    return ["meta-llama/llama-3-8b-instruct:free", "google/gemma-2-9b-it:free"]
+
+@app.post("/api/chat")
+async def chat_interaction(chat_req: ChatRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # Rate limit chatbot to 30 interactions per IP per hour
+    if not check_rate_limit(f"{client_ip}:chat", limit=30, window_seconds=3600):
+        raise HTTPException(status_code=429, detail="Chatbot rate limit exceeded. Please try again in an hour.")
+
+    openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+    if not openrouter_api_key:
+        # Mock/graceful fallback response if no key is configured
+        return {
+            "success": True,
+            "message": {
+                "role": "assistant",
+                "content": "Hello! I'm the TechMyst AI assistant. (OpenRouter API key is not configured in local environment; this is a simulated response.) How can I help you build or secure your apps today?"
+            }
+        }
+
+    # 1. Fetch current free models
+    free_models = await get_openrouter_free_models()
+    
+    # 2. Append generic free fallback router as absolute last resort
+    if "openrouter/free" not in free_models:
+        free_models.append("openrouter/free")
+
+    # System prompt to ground the AI in TechMyst's security and developer domain
+    system_prompt = (
+        "You are the TechMyst AI Assistant, a cyberpunk-themed security and web development expert. "
+        "Your goal is to assist developers, security researchers, and hackers in building, securing, and testing their code. "
+        "Keep responses technical, concise, clear, and action-oriented. Provide helpful commands, code blocks, or recommendations. "
+        "Never offer generic advice or make up answers. Keep responses on-topic (security, coding, hosting, tools)."
+    )
+    
+    formatted_messages = [{"role": "system", "content": system_prompt}]
+    for msg in chat_req.messages:
+        formatted_messages.append({"role": msg.role, "content": msg.content})
+
+    # 3. Dynamic model fallback loop
+    errors = []
+    for model_id in free_models:
+        logger.info(f"OpenRouter: Attempting chat completion using model '{model_id}'")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {openrouter_api_key}",
+                        "HTTP-Referer": "https://techmyst.com",
+                        "X-Title": "TechMyst Security Tools Portal",
+                        "Content-Type": "application/json"
+                    },
+                    json={
+                        "model": model_id,
+                        "messages": formatted_messages,
+                        "temperature": 0.3
+                    }
+                )
+                
+                # Check for rate limit or model-specific errors
+                if response.status_code == 200:
+                    res_json = response.json()
+                    choices = res_json.get("choices", [])
+                    if choices:
+                        content = choices[0].get("message", {}).get("content", "")
+                        return {
+                            "success": True,
+                            "model_used": model_id,
+                            "message": {
+                                "role": "assistant",
+                                "content": content
+                            }
+                        }
+                    else:
+                        raise Exception("Empty choices array in OpenRouter response")
+                elif response.status_code == 429:
+                    logger.warning(f"OpenRouter: Model '{model_id}' returned 429. Trying fallback...")
+                    errors.append(f"Model '{model_id}' rate limited.")
+                else:
+                    err_body = response.text
+                    logger.warning(f"OpenRouter: Model '{model_id}' failed with code {response.status_code}: {err_body}")
+                    errors.append(f"Model '{model_id}' failed: {response.status_code}")
+        except Exception as e:
+            logger.error(f"OpenRouter: Error calling model '{model_id}': {e}")
+            errors.append(f"Model '{model_id}' exception: {str(e)}")
+
+    # 4. Graceful failure response if all models in the fallback chain fail
+    logger.error(f"OpenRouter: All free models and fallbacks failed. Errors: {errors}")
+    return {
+        "success": False,
+        "message": {
+            "role": "assistant",
+            "content": "I apologize, but the AI chatbot is temporarily overloaded or unavailable. Please try again shortly."
+        }
+    }
+
+# 11. Razorpay Webhook Endpoint
+@app.post("/api/billing/webhook")
+async def razorpay_webhook(
+    request: Request,
+    x_razorpay_signature: Optional[str] = Header(None)
+):
+    webhook_secret = os.getenv("RAZORPAY_WEBHOOK_SECRET")
+    if not webhook_secret:
+        logger.warning("Billing: Razorpay webhook secret is missing. Skipping verification (dev mode).")
+        # In dev mode, return success or execute stub
+        return {"status": "skipped_verification"}
+
+    if not x_razorpay_signature:
+        raise HTTPException(status_code=400, detail="Missing Razorpay signature header.")
+
+    payload = await request.body()
+    
+    # Validate Signature
+    expected_signature = hmac.new(
+        webhook_secret.encode("utf-8"),
+        payload,
+        hashlib.sha256
+    ).hexdigest()
+    
+    if not hmac.compare_digest(expected_signature, x_razorpay_signature):
+        logger.error("Billing: Razorpay signature verification failed.")
+        raise HTTPException(status_code=401, detail="Invalid webhook signature.")
+
+    try:
+        import json
+        event_data = json.loads(payload.decode("utf-8"))
+        event = event_data.get("event")
+        logger.info(f"Billing: Received Razorpay webhook event: {event}")
+        
+        # Handle subscription states
+        # subscription.charged, order.paid, payment.authorized, etc.
+        # sync to profiles table in Supabase
+        if event in ("subscription.activated", "subscription.charged"):
+            # Update user tier to 'pro'
+            payload_entity = event_data.get("payload", {}).get("subscription", {}).get("entity", {})
+            customer_id = payload_entity.get("customer_id")
+            sub_id = payload_entity.get("id")
+            # Usually notes or meta has user_id
+            user_id = payload_entity.get("notes", {}).get("user_id")
+            if user_id:
+                # Update user profile
+                db.supabase_client.table("profiles").update({
+                    "subscription_tier": "pro",
+                    "subscription_id": sub_id,
+                    "stripe_or_razorpay_customer_id": customer_id
+                }).eq("id", user_id).execute()
+                logger.info(f"Billing: Upgraded user '{user_id}' to PRO via subscription.")
+                
+        elif event in ("subscription.cancelled", "subscription.halted"):
+            payload_entity = event_data.get("payload", {}).get("subscription", {}).get("entity", {})
+            user_id = payload_entity.get("notes", {}).get("user_id")
+            if user_id:
+                db.supabase_client.table("profiles").update({
+                    "subscription_tier": "free",
+                    "subscription_id": None
+                }).eq("id", user_id).execute()
+                logger.info(f"Billing: Downgraded user '{user_id}' to FREE due to cancellation.")
+
+        return {"status": "ok"}
+    except Exception as e:
+        logger.error(f"Billing: Webhook execution error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Webhook processing error.")
