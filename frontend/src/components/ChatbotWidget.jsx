@@ -13,6 +13,7 @@ export default function ChatbotWidget() {
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [offline, setOffline] = useState(false);
   const chatEndRef = useRef(null);
 
   useEffect(() => {
@@ -41,13 +42,20 @@ export default function ChatbotWidget() {
       });
 
       const data = await response.json();
-      
-      if (data.success && data.message) {
+
+      if (data.offline || response.status === 503) {
+        setOffline(true);
+        setMessages(prev => [...prev, {
+          role: 'assistant',
+          content: data.message?.content || "Assistant offline: AI service is not configured on this server."
+        }]);
+      } else if (data.success && data.message) {
+        setOffline(false);
         setMessages(prev => [...prev, data.message]);
       } else {
         setMessages(prev => [...prev, {
           role: 'assistant',
-          content: data.message?.content || "Connection lost. Shell is currently unresponsive. Try again shortly."
+          content: data.message?.content || "Assistant temporarily unavailable. Please try again shortly."
         }]);
       }
     } catch (err) {
@@ -83,7 +91,9 @@ export default function ChatbotWidget() {
               </span>
               <div>
                 <h3 className="text-xs font-mono font-bold text-white">TECHMYST CO-PILOT</h3>
-                <p className="text-[10px] text-cyber-cyan font-mono">SECURE_SHELL_V1</p>
+                <p className={`text-[10px] font-mono ${offline ? 'text-cyber-red' : 'text-cyber-cyan'}`}>
+                  {offline ? 'ASSISTANT_OFFLINE' : 'SECURE_SHELL_V1'}
+                </p>
               </div>
             </div>
             <button

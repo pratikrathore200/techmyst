@@ -46,7 +46,10 @@ export default function Footer() {
               <li><Link to="/tools" className="hover:text-cyber-cyan transition-colors">All Tools</Link></li>
               <li><Link to="/news" className="hover:text-cyber-cyan transition-colors">Tech News</Link></li>
               <li><Link to="/blog" className="hover:text-cyber-cyan transition-colors">Blog</Link></li>
-              <li><Link to="/pricing" className="hover:text-cyber-cyan transition-colors">Pricing Tiers</Link></li>
+              <li><Link to="/pricing" className="hover:text-cyber-cyan transition-colors">Pricing &amp; Waitlist</Link></li>
+              <li><Link to="/about" className="hover:text-cyber-cyan transition-colors">About</Link></li>
+              <li><Link to="/privacy" className="hover:text-cyber-cyan transition-colors">Privacy Policy</Link></li>
+              <li><Link to="/terms" className="hover:text-cyber-cyan transition-colors">Terms &amp; Acceptable Use</Link></li>
             </ul>
           </div>
 
@@ -57,7 +60,10 @@ export default function Footer() {
               Legal Disclaimer
             </div>
             <p className="text-[10px]">
-              TechMyst scanners are designed for authorized defensive audits. Users are solely responsible for compliance. Unauthorized target scanning is prohibited.
+              TechMyst scanners are designed for authorized defensive audits. Users are solely responsible for compliance. Unauthorized target scanning is prohibited. Support:{' '}
+              <a href="mailto:pratikrathore200@gmail.com" className="text-gray-300 hover:text-cyber-cyan underline">
+                pratikrathore200@gmail.com
+              </a>
             </p>
           </div>
         </div>
@@ -65,7 +71,7 @@ export default function Footer() {
         <hr className="border-gray-900 my-6" />
 
         <div className="flex flex-col sm:flex-row justify-between items-center gap-4 text-gray-600">
-          <p>© {new Date().getFullYear()} TECHMYST. All rights reserved.</p>
+          <p>© 2026 TECHMYST. All rights reserved.</p>
           <p>
             Maintained by <a href="https://github.com/pratikrathore200" target="_blank" rel="noreferrer" className="text-gray-400 hover:text-white underline">pratikrathore200</a>
           </p>

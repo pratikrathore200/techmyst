@@ -61,6 +61,98 @@ export default function ScannerPage() {
   const [copied, setCopied] = useState(false);
   const [loadingCallbacks, setLoadingCallbacks] = useState(false);
 
+  const pollScanStatus = (scanId) => {
+    let lastStatus = 'queued';
+    const interval = setInterval(async () => {
+      try {
+        const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/${scanId}/status`);
+        const data = await response.json();
+
+        if (!response.ok) {
+          clearInterval(interval);
+          setStatus('failed');
+          setLogs(prev => [...prev, `[ERROR] ${data.detail || 'Failed to read scan status.'}`]);
+          return;
+        }
+
+        if (data.status !== lastStatus) {
+          lastStatus = data.status;
+          if (data.status === 'running') {
+            setStatus('running');
+            setLogs(prev => [...prev, `[STATUS] Backend worker status: running`]);
+          } else if (data.status === 'completed') {
+            clearInterval(interval);
+            setStatus('completed');
+            setResult(data.result);
+            setLogs(prev => [...prev, `[STATUS] Backend worker status: completed`]);
+            confetti({ particleCount: 80, spread: 60, colors: ['#a855f7', '#06b6d4', '#ec4899'] });
+          } else if (data.status === 'failed') {
+            clearInterval(interval);
+            setStatus('failed');
+            setResult(data.result);
+            setLogs(prev => [...prev, `[ERROR] Backend worker status: failed — ${data.result?.error || 'Unknown error'}`]);
+          }
+        }
+      } catch (err) {
+        clearInterval(interval);
+        setStatus('failed');
+        setLogs(prev => [...prev, `[ERROR] Polling failed: ${err.message || 'Connection to API server lost.'}`]);
+      }
+    }, 1500);
+  };
+
+  const triggerScan = async (scanTarget) => {
+    const targetToScan = (scanTarget || target).trim();
+    if (!targetToScan) return;
+
+    setStatus('queued');
+    setResult(null);
+    setLogs([`[QUEUED] Submitting target ${targetToScan} to /api/scan/${slug}...`]);
+
+    try {
+      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/${slug}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ target: targetToScan })
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "API server rejected the scan job.");
+      }
+
+      const scanId = data.scan_id;
+      setLogs(prev => [...prev, `[STATUS] Scan job ${scanId} queued (${data.status || 'queued'}).`]);
+      pollScanStatus(scanId);
+    } catch (err) {
+      setStatus('failed');
+      setLogs(prev => [...prev, `[ERROR] Failed to schedule scan: ${err.message}`]);
+    }
+  };
+
+  const fetchSSRFHistory = async () => {
+    if (!token) return;
+    setLoadingCallbacks(true);
+    try {
+      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/ssrf/history`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      const data = await response.json();
+      if (data.success) {
+        setSsrfCallbacks(data.callbacks);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingCallbacks(false);
+    }
+  };
+
   // Check search query parameters on load (for quick scan redirect from home)
   useEffect(() => {
     const qTarget = searchParams.get('target');
@@ -87,78 +179,6 @@ export default function ScannerPage() {
     );
   }
 
-  const triggerScan = async (scanTarget) => {
-    const targetToScan = scanTarget || target;
-    if (!targetToScan.trim()) return;
-
-    setStatus('queued');
-    setResult(null);
-    setLogs([`[INFO] Job initialized. Target: ${targetToScan}`, `[INFO] Resolving target IP...`]);
-
-    try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/${slug}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ target: targetToScan })
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.detail || "API server rejected the scan job.");
-      }
-
-      const scanId = data.scan_id;
-      pollScanStatus(scanId, targetToScan);
-    } catch (err) {
-      setStatus('failed');
-      setLogs(prev => [...prev, `[ERROR] Failed to schedule scan: ${err.message}`]);
-    }
-  };
-
-  const pollScanStatus = (scanId, scanTarget) => {
-    let checkCount = 0;
-    const interval = setInterval(async () => {
-      checkCount++;
-      try {
-        const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/${scanId}/status`);
-        const data = await response.json();
-        
-        if (data.status === 'running') {
-          setStatus('running');
-          if (checkCount === 2) {
-            setLogs(prev => [...prev, `[OK] Target resolves to a safe public IP.`, `[INFO] Connection established.`, `[INFO] Commencing scanner engine audit...`]);
-          } else if (checkCount === 4) {
-            if (slug === 'directory-fuzzer') {
-              setLogs(prev => [...prev, `[INFO] Testing common file configurations...`, `[INFO] Evaluating directories (1/2)...`]);
-            } else if (slug === 'subdomain-enumerator') {
-              setLogs(prev => [...prev, `[INFO] Fetching crt.sh certificate logs...`, `[INFO] Intercepting DNS sub-domains...`]);
-            } else {
-              setLogs(prev => [...prev, `[INFO] Inspecting headers/scripts...`]);
-            }
-          }
-        } else if (data.status === 'completed') {
-          clearInterval(interval);
-          setStatus('completed');
-          setResult(data.result);
-          setLogs(prev => [...prev, `[SUCCESS] Audit completed. Parsing JSON findings...`]);
-          confetti({ particleCount: 80, spread: 60, colors: ['#a855f7', '#06b6d4', '#ec4899'] });
-        } else if (data.status === 'failed') {
-          clearInterval(interval);
-          setStatus('failed');
-          setResult(data.result);
-          setLogs(prev => [...prev, `[ERROR] Scan ended with failure status: ${data.result?.error || 'Unknown error'}`]);
-        }
-      } catch (err) {
-        clearInterval(interval);
-        setStatus('failed');
-        setLogs(prev => [...prev, `[ERROR] Polling failed: Connection to API server lost.`]);
-      }
-    }, 1500);
-  };
-
   // SSRF Collaborator Functions
   const generateSSRFUrl = async () => {
     if (!user) {
@@ -183,26 +203,6 @@ export default function ScannerPage() {
       console.error(err);
     } finally {
       setGeneratingSsrf(false);
-    }
-  };
-
-  const fetchSSRFHistory = async () => {
-    if (!token) return;
-    setLoadingCallbacks(true);
-    try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/scan/ssrf/history`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      const data = await response.json();
-      if (data.success) {
-        setSsrfCallbacks(data.callbacks);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoadingCallbacks(false);
     }
   };
 

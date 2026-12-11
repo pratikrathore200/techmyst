@@ -91,14 +91,16 @@ export default function Services() {
         <div className="space-y-6">
           <h2 className="text-xl sm:text-2xl font-bold text-white uppercase">Submit project brief</h2>
           <p className="text-gray-400 text-xs sm:text-sm leading-relaxed max-w-md">
-            Need a secure platform built from scratch, or an automated audit workflow implemented into your codebase? Use the form to reach out. I typically reply within 24-48 hours.
+            Need a secure platform built from scratch, or an automated audit workflow implemented into your codebase? Use the form to send your project brief.
           </p>
           <div className="space-y-4 text-xs font-mono text-gray-400">
             <div className="flex items-center gap-3">
               <span className="flex h-8 w-8 items-center justify-center rounded bg-gray-900 border border-gray-800">
                 <Mail className="h-4 w-4 text-cyber-cyan" />
               </span>
-              <span>pratikrathore200 [at] gmail [dot] com</span>
+              <a href="mailto:pratikrathore200@gmail.com" className="hover:text-cyber-cyan transition-colors">
+                pratikrathore200@gmail.com
+              </a>
             </div>
             <div className="flex items-center gap-3">
               <span className="flex h-8 w-8 items-center justify-center rounded bg-gray-900 border border-gray-800">
@@ -162,7 +164,7 @@ export default function Services() {
             {success && (
               <div className="text-cyber-green font-semibold flex items-center gap-1">
                 <CheckCircle className="h-4 w-4" />
-                Message logged! I'll be in touch shortly.
+                Submission recorded. Thank you for reaching out.
               </div>
             )}
 

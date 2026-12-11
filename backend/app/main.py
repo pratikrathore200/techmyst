@@ -4,11 +4,13 @@ import uuid
 import hmac
 import hashlib
 import logging
+import smtplib
+from email.message import EmailMessage
 import httpx
 from typing import Dict, Any, List, Optional
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, Response, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr
 from dotenv import load_dotenv
 
@@ -81,6 +83,11 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     messages: List[ChatMessage]
 
+
+class WaitlistRequest(BaseModel):
+    email: EmailStr
+    plan: str = "pro"
+
 # --- Global Caches ---
 NEWS_CACHE: Dict[str, Any] = {"data": [], "expires_at": 0}
 OPENROUTER_MODELS_CACHE: Dict[str, Any] = {"models": [], "expires_at": 0}
@@ -100,6 +107,16 @@ async def startup_event():
 @app.get("/api/health")
 def health_check():
     return {"status": "healthy", "database": "supabase" if db.use_supabase else "sqlite"}
+
+
+@app.get("/api/stats")
+def get_platform_stats():
+    try:
+        stats = db.get_stats()
+        return {"success": True, "stats": stats}
+    except Exception as e:
+        logger.error(f"API Error fetching stats: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch platform stats")
 
 # 1. Tools Directory Listing
 @app.get("/api/tools")
@@ -318,9 +335,44 @@ def get_ssrf_history(authorization: Optional[str] = Header(None)):
         logger.error(f"Failed to retrieve SSRF history: {e}")
         raise HTTPException(status_code=500, detail="Failed to retrieve collaborator logs.")
 
+def _send_lead_email(lead_data: ContactRequest) -> bool:
+    """Send contact lead email via SMTP when configured; returns True if sent."""
+    smtp_host = os.getenv("SMTP_HOST")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER")
+    smtp_pass = os.getenv("SMTP_PASS")
+    notify_to = os.getenv("CONTACT_NOTIFY_EMAIL", "pratikrathore200@gmail.com")
+
+    if not (smtp_host and smtp_user and smtp_pass):
+        logger.info("Contact: SMTP credentials not configured; lead stored in database only.")
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = f"[TechMyst Contact] {lead_data.subject or 'New inquiry'} — {lead_data.name}"
+    msg["From"] = smtp_user
+    msg["To"] = notify_to
+    msg["Reply-To"] = str(lead_data.email)
+    msg.set_content(
+        f"Name: {lead_data.name}\n"
+        f"Email: {lead_data.email}\n"
+        f"Subject: {lead_data.subject or '(none)'}\n\n"
+        f"Message:\n{lead_data.message}\n"
+    )
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        server.starttls()
+        server.login(smtp_user, smtp_pass)
+        server.send_message(msg)
+    return True
+
+
 # 9. Contact Form Leads
 @app.post("/api/contact")
-def receive_contact_lead(lead_data: ContactRequest):
+async def receive_contact_lead(lead_data: ContactRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(f"{client_ip}:contact", limit=10, window_seconds=3600):
+        raise HTTPException(status_code=429, detail="Too many contact submissions. Please wait before trying again.")
+
     try:
         db.create_lead(
             name=lead_data.name,
@@ -328,10 +380,44 @@ def receive_contact_lead(lead_data: ContactRequest):
             subject=lead_data.subject,
             message=lead_data.message
         )
-        return {"success": True, "message": "Your message was sent successfully."}
     except Exception as e:
         logger.error(f"Error saving contact lead: {e}")
         raise HTTPException(status_code=500, detail="Failed to record submission.")
+
+    emailed = False
+    try:
+        import asyncio
+        emailed = await asyncio.to_thread(_send_lead_email, lead_data)
+    except Exception as e:
+        logger.error(f"Error emailing contact lead: {e}")
+
+    return {
+        "success": True,
+        "emailed": emailed,
+        "message": "Your message has been recorded."
+    }
+
+
+@app.post("/api/waitlist")
+def join_waitlist(waitlist_data: WaitlistRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(f"{client_ip}:waitlist", limit=10, window_seconds=3600):
+        raise HTTPException(status_code=429, detail="Too many waitlist requests. Please try again later.")
+
+    allowed_plans = {"pro", "team"}
+    plan = waitlist_data.plan.lower() if waitlist_data.plan.lower() in allowed_plans else "pro"
+    try:
+        added = db.create_waitlist_entry(email=waitlist_data.email, plan=plan)
+        return {
+            "success": True,
+            "already_registered": not added,
+            "message": (
+                "You are on the Pro waitlist." if added else "This email is already on the waitlist."
+            )
+        }
+    except Exception as e:
+        logger.error(f"Error saving waitlist entry: {e}")
+        raise HTTPException(status_code=500, detail="Failed to join waitlist.")
 
 # 10. OpenRouter AI Chatbot Endpoint with dynamic free models & fallbacks
 async def get_openrouter_free_models() -> List[str]:
@@ -396,14 +482,17 @@ async def chat_interaction(chat_req: ChatRequest, request: Request):
 
     openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
     if not openrouter_api_key:
-        # Mock/graceful fallback response if no key is configured
-        return {
-            "success": True,
-            "message": {
-                "role": "assistant",
-                "content": "Hello! I'm the TechMyst AI assistant. (OpenRouter API key is not configured in local environment; this is a simulated response.) How can I help you build or secure your apps today?"
+        return JSONResponse(
+            status_code=503,
+            content={
+                "success": False,
+                "offline": True,
+                "message": {
+                    "role": "assistant",
+                    "content": "Assistant offline: AI service is not configured on this server."
+                }
             }
-        }
+        )
 
     # 1. Fetch current free models
     free_models = await get_openrouter_free_models()

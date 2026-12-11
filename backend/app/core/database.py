@@ -88,6 +88,16 @@ class TechMystDB:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+
+        # Waitlist table
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS waitlist (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            plan TEXT DEFAULT 'pro',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
         
         # Seed native tools if they don't exist
         cursor.execute("SELECT COUNT(*) FROM tools")
@@ -336,6 +346,68 @@ class TechMystDB:
             )
             conn.commit()
             conn.close()
+
+    # Waitlist Operation
+    def create_waitlist_entry(self, email: str, plan: str = "pro") -> bool:
+        """Store a waitlist signup; returns True if newly added, False if already registered."""
+        import uuid
+        normalized_email = email.strip().lower()
+        if self.use_supabase:
+            existing = self.supabase_client.table("waitlist").select("id").eq("email", normalized_email).execute()
+            if existing.data:
+                return False
+            self.supabase_client.table("waitlist").insert({
+                "email": normalized_email,
+                "plan": plan,
+            }).execute()
+            return True
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM waitlist WHERE email = ?", (normalized_email,))
+            if cursor.fetchone():
+                conn.close()
+                return False
+            cursor.execute(
+                "INSERT INTO waitlist (id, email, plan) VALUES (?, ?, ?)",
+                (str(uuid.uuid4()), normalized_email, plan)
+            )
+            conn.commit()
+            conn.close()
+            return True
+
+    # Real Platform Stats
+    def get_stats(self) -> Dict[str, int]:
+        """Return real counts from database tables."""
+        if self.use_supabase:
+            scans_res = self.supabase_client.table("scans").select("id", count="exact").execute()
+            completed_res = self.supabase_client.table("scans").select("id", count="exact").eq("status", "completed").execute()
+            tools_res = self.supabase_client.table("tools").select("id", count="exact").execute()
+            native_res = self.supabase_client.table("tools").select("id", count="exact").eq("is_native", True).execute()
+            return {
+                "total_scans": scans_res.count or 0,
+                "completed_scans": completed_res.count or 0,
+                "tools_indexed": tools_res.count or 0,
+                "native_scanners": native_res.count or 0,
+            }
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM scans")
+            total_scans = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM scans WHERE status = 'completed'")
+            completed_scans = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM tools")
+            tools_indexed = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM tools WHERE is_native = 1")
+            native_scanners = cursor.fetchone()[0]
+            conn.close()
+            return {
+                "total_scans": total_scans,
+                "completed_scans": completed_scans,
+                "tools_indexed": tools_indexed,
+                "native_scanners": native_scanners,
+            }
 
 # Export singleton DB
 db = TechMystDB()

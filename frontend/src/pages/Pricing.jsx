@@ -1,94 +1,90 @@
 import React, { useState } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { Check, Terminal, Shield, Zap, Flame, Globe } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, Clock, Terminal, Zap, Flame, Globe, Mail, Loader, CheckCircle } from 'lucide-react';
 import PageMeta from '../components/PageMeta';
 
 export default function Pricing() {
-  const { user, token } = useAuth();
-  const [loadingPlan, setLoadingPlan] = useState(null);
+  const [waitlistEmail, setWaitlistEmail] = useState('');
+  const [waitlistPlan, setWaitlistPlan] = useState('pro');
+  const [submitting, setSubmitting] = useState(false);
+  const [waitlistResult, setWaitlistResult] = useState(null);
+  const [waitlistError, setWaitlistError] = useState('');
 
   const tiers = [
     {
-      name: "Free Terminal",
-      price: "₹0",
-      period: "forever",
-      desc: "Essential security utilities for self-taught developers testing individual endpoints.",
+      name: 'Free Terminal',
+      price: '₹0',
+      period: 'available now',
+      desc: 'Public defensive checks available today with IP-based rate limiting.',
       features: [
-        "3 native scans per day",
-        "Headers Checker full access",
-        "SSRF Collaborator mock listener",
-        "API limits (5 requests/minute)",
-        "24-hour scan history retention"
+        { text: 'Headers Checker, Subdomain Enum, Path Fuzzer, JS Secrets & CORS Checker', available: true },
+        { text: '5 scan requests per minute per IP', available: true },
+        { text: 'JSON report export', available: true },
+        { text: 'Logged-in scan history (when Supabase auth is enabled)', available: true },
       ],
       icon: <Terminal className="h-5 w-5 text-gray-400" />,
-      actionText: "Current Plan",
-      tierSlug: "free",
-      borderClass: "border-gray-850 bg-cyber-card",
-      btnClass: "border border-gray-800 text-gray-500 cursor-default bg-gray-950/20"
+      tierSlug: 'free',
+      borderClass: 'border-gray-850 bg-cyber-card',
     },
     {
-      name: "Pro Auditor",
-      price: "₹349",
-      period: "month",
-      desc: "Robust vulnerability scanning and programmatic access for security researchers.",
+      name: 'Pro Auditor',
+      price: '₹349',
+      period: 'month (planned)',
+      desc: 'Upcoming tier for security researchers and developers.',
       features: [
-        "Unlimited audits (fair-use)",
-        "All 6 native scanning tools",
-        "Full SSRF Collaborator listener",
-        "Developer API key generation",
-        "90-day history retention",
-        "Export reports as JSON/PDF"
+        { text: 'Higher scan rate limits', available: false },
+        { text: 'Verified-domain active scan workflows', available: false },
+        { text: 'PDF report export & Hinglish remediation tips', available: false },
+        { text: 'Developer API key generation', available: false },
+        { text: 'Extended scan history retention', available: false },
       ],
       icon: <Zap className="h-5 w-5 text-cyber-cyan" />,
-      actionText: "Upgrade to Pro",
-      tierSlug: "pro",
-      borderClass: "border-cyber-cyan/35 bg-cyber-cyan/5 shadow-xl glass-panel neon-border-cyan",
-      btnClass: "bg-cyber-cyan text-black shadow-neon-cyan hover:bg-cyber-cyan/90 font-bold"
+      tierSlug: 'pro',
+      borderClass: 'border-cyber-cyan/35 bg-cyber-cyan/5 shadow-xl glass-panel neon-border-cyan',
     },
     {
-      name: "Team Command",
-      price: "₹999",
-      period: "month",
-      desc: "Priority scanning queues, team workspaces, and scheduled automation checks.",
+      name: 'Team Command',
+      price: '₹999',
+      period: 'month (planned)',
+      desc: 'Upcoming tier for small engineering and security teams.',
       features: [
-        "Priority queue processing",
-        "Shared team workspace log",
-        "Automated scheduled scans",
-        "Developer API integrations",
-        "Unlimited API key tokens",
-        "Dedicated email support"
+        { text: 'Shared team workspace', available: false },
+        { text: 'Scheduled background audits', available: false },
+        { text: 'Team API access & webhooks', available: false },
+        { text: 'Priority support', available: false },
       ],
       icon: <Flame className="h-5 w-5 text-cyber-purple" />,
-      actionText: "Get Team Access",
-      tierSlug: "team",
-      borderClass: "border-cyber-purple/20 bg-cyber-purple/5 glass-panel neon-border-purple",
-      btnClass: "bg-cyber-purple text-white shadow-neon-purple hover:bg-cyber-purple/85 font-bold"
-    }
+      tierSlug: 'team',
+      borderClass: 'border-cyber-purple/20 bg-cyber-purple/5 glass-panel neon-border-purple',
+    },
   ];
 
-  const handleCheckout = async (tierSlug) => {
-    if (tierSlug === 'free') return;
-    if (!user) {
-      alert("Please log in or sign up first to purchase a subscription.");
-      return;
-    }
-    
-    setLoadingPlan(tierSlug);
+  const handleJoinWaitlist = async (e) => {
+    e.preventDefault();
+    if (!waitlistEmail.trim()) return;
+
+    setSubmitting(true);
+    setWaitlistError('');
+    setWaitlistResult(null);
 
     try {
-      // 1. In production, we call the FastAPI route to generate a Razorpay Order:
-      // const response = await fetch('/api/billing/checkout', { method: 'POST', body: JSON.stringify({ tier: tierSlug }) });
-      // const order = await response.json();
-      
-      // 2. Open Razorpay checkout interface
-      // Since we are running in Dev environment, we'll simulate the successful payment checkout:
-      setTimeout(() => {
-        alert(`Razorpay Checkout: Successfully simulated subscription charge for ${tierSlug.toUpperCase()} tier.`);
-        setLoadingPlan(null);
-      }, 1500);
+      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/waitlist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: waitlistEmail.trim(), plan: waitlistPlan }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.detail || 'Could not register waitlist email.');
+      }
+      setWaitlistResult(data.message);
+      if (!data.already_registered) {
+        setWaitlistEmail('');
+      }
     } catch (err) {
-      console.error(err);
-      setLoadingPlan(null);
+      setWaitlistError(err.message || 'Failed to join waitlist. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -99,12 +95,13 @@ export default function Pricing() {
         description="TechMyst plans and upcoming Pro features waitlist."
         path="/pricing"
       />
+
       {/* Title */}
       <div className="text-center space-y-3">
-        <span className="text-[10px] font-mono text-cyber-cyan tracking-widest font-bold">PLATFORM_MONETIZATION_V1</span>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-white uppercase tracking-tight">Simple, Developer-First Pricing</h1>
+        <span className="text-[10px] font-mono text-cyber-cyan tracking-widest font-bold">PLATFORM_PLANS</span>
+        <h1 className="text-3xl sm:text-4xl font-extrabold text-white uppercase tracking-tight">Transparent Pricing &amp; Roadmap</h1>
         <p className="mx-auto max-w-lg text-gray-400 text-xs sm:text-sm">
-          Flexible local subscriptions billed in INR. UPI payment support included natively. Cancel or change plans at any time.
+          Public scanners are free to use right now. Paid tiers are in development — join the waitlist below to be notified when Razorpay checkout launches.
         </p>
       </div>
 
@@ -133,31 +130,104 @@ export default function Pricing() {
 
               <ul className="space-y-3 text-xs text-gray-400 font-mono">
                 {t.features.map((feat, idx) => (
-                  <li key={idx} className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-cyber-green shrink-0" />
-                    <span>{feat}</span>
+                  <li key={idx} className="flex items-start gap-2">
+                    {feat.available ? (
+                      <Check className="h-4 w-4 text-cyber-green shrink-0 mt-0.5" />
+                    ) : (
+                      <Clock className="h-4 w-4 text-cyber-purple shrink-0 mt-0.5" />
+                    )}
+                    <span className="flex-1">
+                      {feat.text}
+                      {!feat.available && (
+                        <span className="ml-2 inline-block rounded border border-cyber-purple/30 bg-cyber-purple/10 px-1.5 py-0.5 text-[9px] text-cyber-purple uppercase">
+                          Coming soon
+                        </span>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
             </div>
 
-            <button
-              onClick={() => handleCheckout(t.tierSlug)}
-              disabled={loadingPlan !== null && loadingPlan !== t.tierSlug}
-              className={`w-full rounded py-2.5 mt-8 font-mono text-xs transition-all duration-300 ${t.btnClass} ${
-                loadingPlan === t.tierSlug ? 'animate-pulse' : ''
-              }`}
-            >
-              {loadingPlan === t.tierSlug ? 'Processing Checkout...' : t.actionText}
-            </button>
+            {t.tierSlug === 'free' ? (
+              <Link
+                to="/tools"
+                className="w-full text-center rounded py-2.5 mt-8 font-mono text-xs font-bold border border-cyber-cyan/40 text-cyber-cyan hover:bg-cyber-cyan/10 transition-all"
+              >
+                Use Free Tools Now
+              </Link>
+            ) : (
+              <a
+                href="#waitlist"
+                onClick={() => setWaitlistPlan(t.tierSlug)}
+                className={`w-full text-center rounded py-2.5 mt-8 font-mono text-xs font-bold transition-all ${
+                  t.tierSlug === 'pro'
+                    ? 'bg-cyber-cyan text-black shadow-neon-cyan hover:bg-cyber-cyan/90'
+                    : 'bg-cyber-purple text-white shadow-neon-purple hover:bg-cyber-purple/85'
+                }`}
+              >
+                Join {t.tierSlug === 'pro' ? 'Pro' : 'Team'} Waitlist
+              </a>
+            )}
           </div>
         ))}
       </div>
 
-      {/* UPI Info Strip */}
+      {/* Waitlist Form */}
+      <div id="waitlist" className="mx-auto max-w-2xl rounded border border-cyber-cyan/30 bg-cyber-card p-6 sm:p-8 glass-panel neon-border-cyan space-y-4">
+        <div className="space-y-1">
+          <span className="font-mono text-[10px] text-cyber-cyan uppercase tracking-widest font-bold">WAITLIST_ACCESS</span>
+          <h2 className="text-xl font-bold text-white uppercase">Join the Pro / Team Waitlist</h2>
+          <p className="text-xs text-gray-400">
+            Billing is not live yet. Leave your email and we will notify you when Pro/Team accounts open.
+          </p>
+        </div>
+
+        <form onSubmit={handleJoinWaitlist} className="flex flex-col sm:flex-row gap-3 font-mono text-xs">
+          <div className="flex-1 flex items-center gap-2 rounded border border-gray-800 bg-black/40 px-3 py-2.5 focus-within:border-cyber-cyan">
+            <Mail className="h-4 w-4 text-cyber-cyan shrink-0" />
+            <input
+              type="email"
+              required
+              placeholder="you@example.com"
+              value={waitlistEmail}
+              onChange={(e) => setWaitlistEmail(e.target.value)}
+              disabled={submitting}
+              className="w-full bg-transparent text-white placeholder-gray-600 focus:outline-none"
+            />
+          </div>
+          <select
+            value={waitlistPlan}
+            onChange={(e) => setWaitlistPlan(e.target.value)}
+            aria-label="Interested plan"
+            className="rounded border border-gray-800 bg-black/40 px-3 py-2.5 text-gray-300 focus:border-cyber-cyan focus:outline-none"
+          >
+            <option value="pro" className="bg-[#070b13]">Pro (₹349/mo planned)</option>
+            <option value="team" className="bg-[#070b13]">Team (₹999/mo planned)</option>
+          </select>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded bg-cyber-cyan px-5 py-2.5 font-bold text-black shadow-neon-cyan hover:bg-cyber-cyan/85 disabled:opacity-50 flex items-center justify-center gap-1.5 shrink-0"
+          >
+            {submitting && <Loader className="h-3.5 w-3.5 animate-spin" />}
+            Join Waitlist
+          </button>
+        </form>
+
+        {waitlistError && <p className="text-xs font-mono text-cyber-red">{waitlistError}</p>}
+        {waitlistResult && (
+          <p className="text-xs font-mono text-cyber-green flex items-center gap-1.5">
+            <CheckCircle className="h-4 w-4 shrink-0" />
+            {waitlistResult}
+          </p>
+        )}
+      </div>
+
+      {/* Honest Payment Info Strip */}
       <div className="mx-auto max-w-4xl border border-gray-800 bg-gray-950/40 p-4 rounded flex items-center justify-center gap-3 font-mono text-[10px] text-gray-500">
-        <Globe className="h-4.5 w-4.5 text-cyber-cyan shrink-0" />
-        <span>INDIA PAYMENT FLOW: SUPPORT FOR ALL MAJOR IN-DEMAND GATEWAYS INCLUDING **UPI (GPay, PhonePe, Paytm)** AND CREDIT/DEBIT CARDS COMPLETED.</span>
+        <Globe className="h-4 w-4 text-cyber-cyan shrink-0" />
+        <span>PLANNED BILLING: RAZORPAY INR CHECKOUT WITH UPI (GPAY, PHONEPE, PAYTM) AND CARDS — NOT YET ACTIVE.</span>
       </div>
     </div>
   );

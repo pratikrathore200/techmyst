@@ -35,20 +35,12 @@ export default function ScannerTerminal({ status, target, logs = [], result }) {
 
       {/* Terminal Logs Content */}
       <div className="h-64 overflow-y-auto p-4 space-y-1.5 scrollbar-thin scrollbar-thumb-gray-800">
-        {/* Connection Init */}
-        {target && (
-          <p className="text-gray-500">
-            [SYS] Initializing TechMyst shell on target connection...
-          </p>
-        )}
-
         {/* Dynamic Log Lines */}
         {logs.map((log, index) => {
           let color = 'text-gray-300';
           if (log.includes('[ERROR]')) color = 'text-cyber-red';
-          else if (log.includes('[OK]') || log.includes('[SUCCESS]')) color = 'text-cyber-green';
-          else if (log.includes('[INFO]')) color = 'text-cyber-cyan';
-          else if (log.includes('[WARN]')) color = 'text-cyber-pink';
+          else if (log.includes('[STATUS]') && log.includes('completed')) color = 'text-cyber-green';
+          else if (log.includes('[STATUS]') || log.includes('[QUEUED]')) color = 'text-cyber-cyan';
 
           return (
             <p key={index} className={`${color} leading-relaxed`}>
@@ -60,25 +52,25 @@ export default function ScannerTerminal({ status, target, logs = [], result }) {
         {/* Current State Indicator */}
         {status === 'queued' && (
           <p className="text-cyber-purple animate-pulse">
-            &gt; Waiting in scan queue scheduler...
+            &gt; Waiting for backend worker (status: queued)...
           </p>
         )}
         {status === 'running' && (
           <div className="flex items-center gap-2 text-cyber-cyan animate-pulse">
-            <span>&gt; Scan process active. Executing scripts...</span>
+            <span>&gt; Scan executing on backend (status: running)...</span>
             <Loader className="h-3 w-3 animate-spin" />
           </div>
         )}
         {status === 'completed' && (
           <div className="text-cyber-green space-y-1">
-            <p>&gt; [SUCCESS] Pipeline audit completed.</p>
-            <p className="text-gray-500">Press EXPORT button below for full report.</p>
+            <p>&gt; Backend status: completed.</p>
+            <p className="text-gray-500">Use EXPORT JSON below to download the raw output.</p>
           </div>
         )}
         {status === 'failed' && (
           <div className="text-cyber-red space-y-1">
-            <p>&gt; [ERROR] Execution terminated prematurely.</p>
-            <p className="text-gray-500">Reason: {result?.error || 'Target connection timed out'}</p>
+            <p>&gt; Backend status: failed.</p>
+            <p className="text-gray-500">Reason: {result?.error || 'Scan failed or API unreachable'}</p>
           </div>
         )}
 
