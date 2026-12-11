@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Terminal, Shield, UserPlus, Loader } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Signup() {
   const { signup, isMock } = useAuth();
@@ -38,6 +39,7 @@ export default function Signup() {
 
   return (
     <div className="mx-auto max-w-md px-4 py-16 sm:py-24 space-y-6 font-sans">
+      <PageMeta title="Sign Up" description="Create a TechMyst account." path="/signup" />
       {/* Title */}
       <div className="text-center space-y-2">
         <span className="text-[10px] font-mono text-cyber-purple tracking-widest font-bold">SESSION_REGISTRATION_V1</span>

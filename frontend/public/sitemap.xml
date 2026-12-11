@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://techmyst.netlify.app/</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/headers-checker</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/subdomain-enumerator</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/directory-fuzzer</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/js-secrets-scanner</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/cors-checker</loc></url>
+  <url><loc>https://techmyst.netlify.app/tools/ssrf-collaborator</loc></url>
+  <url><loc>https://techmyst.netlify.app/pricing</loc></url>
+  <url><loc>https://techmyst.netlify.app/services</loc></url>
+  <url><loc>https://techmyst.netlify.app/news</loc></url>
+  <url><loc>https://techmyst.netlify.app/blog</loc></url>
+  <url><loc>https://techmyst.netlify.app/blog/understanding-ssrf-protection</loc></url>
+  <url><loc>https://techmyst.netlify.app/blog/securing-client-bundles-js-secrets</loc></url>
+  <url><loc>https://techmyst.netlify.app/blog/why-cors-misconfigurations-leak-data</loc></url>
+  <url><loc>https://techmyst.netlify.app/about</loc></url>
+  <url><loc>https://techmyst.netlify.app/privacy</loc></url>
+  <url><loc>https://techmyst.netlify.app/terms</loc></url>
+</urlset>

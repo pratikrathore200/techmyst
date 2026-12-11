@@ -1,10 +1,12 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ShieldAlert, ArrowLeft, Terminal } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function NotFound() {
   return (
     <div className="mx-auto max-w-xl px-4 py-24 text-center space-y-6 font-sans">
+      <PageMeta title="Page Not Found" path="/404" />
       <div className="inline-flex h-16 w-16 items-center justify-center rounded-full border border-cyber-red/30 bg-cyber-red/10 mx-auto">
         <ShieldAlert className="h-8 w-8 text-cyber-red" />
       </div>

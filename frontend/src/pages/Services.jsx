@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Terminal, Shield, Mail, CheckCircle, Loader, MessageSquare, Send, Cpu, Layout } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Services() {
   const [formData, setFormData] = useState({ name: '', email: '', subject: '', message: '' });
@@ -55,6 +56,11 @@ export default function Services() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-16 space-y-16 font-sans">
+      <PageMeta
+        title="Services & Contact"
+        description="Web engineering, AI integration, and security audit services by TechMyst."
+        path="/services"
+      />
       {/* Title */}
       <div className="text-center space-y-3">
         <span className="text-[10px] font-mono text-cyber-pink tracking-widest font-bold">FREELANCE_SERVICES_SHEET</span>

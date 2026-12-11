@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
 import { Terminal, Shield, RefreshCw, Key, LogOut, Check, Copy, History, User, Settings, Database, ArrowRight } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Dashboard() {
   const { user, token, logout, isMock } = useAuth();
@@ -88,6 +89,11 @@ export default function Dashboard() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 space-y-10 font-sans">
+      <PageMeta
+        title="Dashboard"
+        description="Manage your TechMyst scan history and account settings."
+        path="/dashboard"
+      />
       {/* Welcome header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-800 pb-6">
         <div>

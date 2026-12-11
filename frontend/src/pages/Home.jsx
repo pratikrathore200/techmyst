@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Terminal, Shield, Cpu, Activity, ArrowRight, Zap, Code, HelpCircle } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Home() {
   const [target, setTarget] = useState('');
@@ -36,6 +37,11 @@ export default function Home() {
 
   return (
     <div className="space-y-16 py-12 sm:py-20 font-sans">
+      <PageMeta
+        title="Security Scanners & Dev Tools"
+        description="Defensive web security scanners, curated developer tools, and diagnostic resources."
+        path="/"
+      />
       {/* Hero Section */}
       <section className="mx-auto max-w-5xl text-center space-y-6 px-4">
         <div className="inline-flex items-center gap-1.5 rounded-full border border-cyber-cyan/30 bg-cyber-cyan/5 px-3 py-1 font-mono text-xs text-cyber-cyan shadow-neon-cyan">

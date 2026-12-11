@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Terminal, Newspaper, ExternalLink, RefreshCw, AlertTriangle, Eye } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function News() {
   const [stories, setStories] = useState([]);
@@ -32,6 +33,11 @@ export default function News() {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-16 space-y-8 font-sans">
+      <PageMeta
+        title="Tech News"
+        description="Cached top stories from Hacker News curated on TechMyst."
+        path="/news"
+      />
       {/* Title */}
       <div className="flex justify-between items-end border-b border-gray-800 pb-5">
         <div>

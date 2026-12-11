@@ -1,6 +1,7 @@
 import React from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Calendar, Clock, ArrowLeft, ShieldCheck, Terminal, Cpu } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 const POSTS_DB = {
   "understanding-ssrf-protection": {
@@ -112,6 +113,7 @@ export default function BlogPost() {
   if (!post) {
     return (
       <div className="mx-auto max-w-xl py-20 text-center font-mono text-xs text-cyber-red">
+        <PageMeta title="Article Not Found" path={`/blog/${slug || ''}`} />
         ARTICLE SLUG NOT FOUND IN CMS DATABASE.
       </div>
     );
@@ -119,6 +121,7 @@ export default function BlogPost() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-12 space-y-8 font-sans">
+      <PageMeta title={post.title} path={`/blog/${slug}`} />
       {/* Back button */}
       <Link to="/blog" className="inline-flex items-center gap-1.5 text-xs font-mono text-gray-400 hover:text-cyber-cyan transition-colors">
         <ArrowLeft className="h-3.5 w-3.5" />

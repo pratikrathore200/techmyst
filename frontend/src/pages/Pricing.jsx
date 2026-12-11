@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Check, Terminal, Shield, Zap, Flame, Globe } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Pricing() {
   const { user, token } = useAuth();
@@ -93,6 +94,11 @@ export default function Pricing() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-16 space-y-12 font-sans">
+      <PageMeta
+        title="Pricing"
+        description="TechMyst plans and upcoming Pro features waitlist."
+        path="/pricing"
+      />
       {/* Title */}
       <div className="text-center space-y-3">
         <span className="text-[10px] font-mono text-cyber-cyan tracking-widest font-bold">PLATFORM_MONETIZATION_V1</span>

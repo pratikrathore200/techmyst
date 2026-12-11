@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Terminal, Newspaper, BookOpen, Clock, Calendar, ArrowRight } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Blog() {
   // Pre-seeded static blog posts database (allows offline operation out-of-the-box!)
@@ -36,6 +37,11 @@ export default function Blog() {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-16 space-y-10 font-sans">
+      <PageMeta
+        title="Security & Dev Blog"
+        description="Technical articles and defensive security walkthroughs on TechMyst."
+        path="/blog"
+      />
       {/* Title */}
       <div className="border-b border-gray-800 pb-5">
         <span className="text-[10px] font-mono text-cyber-purple tracking-widest font-bold">TECH_NEWS_BLOG_CMS</span>

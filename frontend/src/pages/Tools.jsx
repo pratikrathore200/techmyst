@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, ShieldAlert, ExternalLink, ShieldCheck, Terminal, Filter } from 'lucide-react';
+import PageMeta from '../components/PageMeta';
 
 export default function Tools() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,6 +64,11 @@ export default function Tools() {
 
   return (
     <div className="space-y-10 py-10 px-4 max-w-7xl mx-auto font-sans">
+      <PageMeta
+        title="Tools Directory"
+        description="Browse TechMyst native security scanners and curated third-party developer utilities."
+        path="/tools"
+      />
       {/* Title */}
       <div>
         <h1 className="text-3xl font-extrabold text-white uppercase tracking-tight">Tools Directory</h1>

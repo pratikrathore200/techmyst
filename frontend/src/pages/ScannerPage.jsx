@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import ScannerTerminal from '../components/ScannerTerminal';
+import PageMeta from '../components/PageMeta';
 import { Terminal, Shield, Play, Copy, RefreshCw, Check, AlertTriangle, Eye, ArrowLeft, Download, ShieldAlert, Cpu } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -79,6 +80,7 @@ export default function ScannerPage() {
   if (!details) {
     return (
       <div className="mx-auto max-w-xl py-20 text-center font-mono text-xs text-cyber-red">
+        <PageMeta title="Scanner Not Found" path={`/tools/${slug || ''}`} />
         <ShieldAlert className="h-10 w-10 mx-auto mb-2" />
         AUDIT TERMINAL OR REGISTRY NOT RECOGNIZED.
       </div>
@@ -223,6 +225,11 @@ export default function ScannerPage() {
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 space-y-8 font-sans">
+      <PageMeta
+        title={details.name}
+        description={details.desc}
+        path={`/tools/${slug}`}
+      />
       {/* Back button & Page info */}
       <div className="flex items-center gap-3">
         <Link to="/tools" className="rounded-full border border-gray-800 bg-gray-950 p-2 hover:bg-gray-900 transition-colors">

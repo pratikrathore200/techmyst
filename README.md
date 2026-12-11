@@ -74,11 +74,25 @@ For production deployments or matching history isolation, create a project on [S
    ```bash
    copy .env.example .env.local
    ```
+   Make sure `VITE_API_URL` points to your FastAPI backend (`http://localhost:8000` locally).
 4. Start the frontend Vite development server:
    ```bash
    npm run dev
    ```
    The frontend will be running at `http://localhost:5173`.
+
+---
+
+## Deployment (Netlify + Railway)
+
+- **Backend (Railway):** Point a Railway service at `/backend` (uses `backend/railway.json`). Set `API_BASE_URL`, `SUPABASE_URL`, `SUPABASE_JWT_SECRET` / `SUPABASE_KEY`, `OPENROUTER_API_KEY`, and SMTP/contact variables in Railway environment settings.
+- **Frontend (Netlify):**
+  - Base directory: `frontend`
+  - Build command: `npm run build`
+  - Publish directory: `dist` (includes `public/_redirects`, `robots.txt`, and `sitemap.xml`)
+  - Environment variables in Netlify Site Settings:
+    - `VITE_API_URL`: Your deployed Railway FastAPI URL (e.g. `https://your-backend.up.railway.app`)
+    - `VITE_SUPABASE_URL` & `VITE_SUPABASE_ANON_KEY`: Optional Supabase auth credentials
 
 ---
 
