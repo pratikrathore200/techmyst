@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-# techmyst
-=======
 # TECHMYST — Developer & Security Tools Suite
 
 TechMyst is a production-grade developer and security scanning tool suite built using React (Vite), FastAPI, and Supabase. It features high-fidelity native security scanners with robust SSRF filtering, a dynamic AI support chatbot, and a curated dev tools listing.
@@ -95,4 +92,3 @@ For production deployments or matching history isolation, create a project on [S
 - **CORS Misconfiguration Checker:** Evaluates CORS responses for credentials leakage and origin reflections.
 - **SSRF Collaborator:** Log-capped request catcher supporting HTTP method tracking.
 - **OpenRouter AI Chatbot:** Dynamic free model resolution and fallback chain to protect from delisting.
->>>>>>> 3fae3a7 (Initial commit - TECHMYST full rebuild)

@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 import re
 import urllib.parse
@@ -53,6 +54,62 @@ class SecretsScanner(BaseScanner):
                     return False
         return True
 
+    @staticmethod
+    def _mask_secret(secret_value: str) -> str:
+        """Mask a secret keeping at most the first 4 characters."""
+        if len(secret_value) > 4:
+            return secret_value[:4] + "****"
+        return "****"
+
+    @classmethod
+    def _build_redacted_content(cls, content: str) -> tuple[str, list[tuple[int, int, str]]]:
+        """Find all secret matches and mask every secret span across the full content."""
+        raw_matches: list[tuple[int, int, str, int, int]] = []
+        for name, pattern in SECRET_RULES.items():
+            for m in re.finditer(pattern, content):
+                grp = m.lastindex if m.lastindex else 0
+                raw_matches.append((m.start(), m.end(), name, m.start(grp), m.end(grp)))
+
+        # Collect non-overlapping secret value spans to mask in the full text
+        secret_spans = sorted({(s, e) for _, _, _, s, e in raw_matches})
+        merged: list[tuple[int, int]] = []
+        for s, e in secret_spans:
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+
+        # Rebuild content once with all secrets masked and track index mapping
+        parts: list[str] = []
+        index_map: list[int] = [0] * (len(content) + 1)
+        cursor = 0
+        out_len = 0
+        for s, e in merged:
+            plain = content[cursor:s]
+            parts.append(plain)
+            for i in range(cursor, s + 1):
+                index_map[i] = out_len + (i - cursor)
+            out_len += len(plain)
+
+            masked = cls._mask_secret(content[s:e])
+            parts.append(masked)
+            for i in range(s + 1, e + 1):
+                index_map[i] = out_len + min(4, i - s)
+            out_len += len(masked)
+            cursor = e
+
+        tail = content[cursor:]
+        parts.append(tail)
+        for i in range(cursor, len(content) + 1):
+            index_map[i] = out_len + (i - cursor)
+
+        redacted_content = "".join(parts)
+        mapped_findings = [
+            (index_map[ms], index_map[me], name)
+            for ms, me, name, _, _ in raw_matches
+        ]
+        return redacted_content, mapped_findings
+
     async def scan_script_content(self, client: httpx.AsyncClient, script_url: str) -> List[Dict[str, Any]]:
         """Downloads a script and checks it against credential patterns."""
         findings = []
@@ -60,33 +117,20 @@ class SecretsScanner(BaseScanner):
             response = await client.get(script_url, timeout=8.0)
             if response.status_code != 200:
                 return []
-                
+
             content = response.text
-            
-            # Scan for secret patterns
-            for name, pattern in SECRET_RULES.items():
-                matches = re.finditer(pattern, content)
-                for match in matches:
-                    # Find snippet around the match
-                    start = max(0, match.start() - 30)
-                    end = min(len(content), match.end() + 30)
-                    snippet = content[start:end].replace("\n", " ").strip()
-                    
-                    # Redact part of the secret in the output for security
-                    matched_value = match.group(0)
-                    if len(matched_value) > 8:
-                        redacted = matched_value[:4] + "..." + matched_value[-4:]
-                    else:
-                        redacted = "..."
-                        
-                    # Reconstruct redacted snippet
-                    snippet = snippet.replace(matched_value, redacted)
-                    
-                    findings.append({
-                        "type": name,
-                        "snippet": f"...{snippet}...",
-                        "script_source": script_url
-                    })
+            redacted_content, mapped_findings = self._build_redacted_content(content)
+
+            for r_start, r_end, name in mapped_findings:
+                start = max(0, r_start - 30)
+                end = min(len(redacted_content), r_end + 30)
+                snippet = redacted_content[start:end].replace("\n", " ").strip()
+
+                findings.append({
+                    "type": name,
+                    "snippet": f"...{snippet}...",
+                    "script_source": script_url
+                })
         except Exception as e:
             logger.error(f"Error scanning script {script_url}: {e}")
             

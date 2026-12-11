@@ -18,7 +18,11 @@ export default function Footer() {
               <a href="https://github.com/pratikrathore200" target="_blank" rel="noreferrer" className="text-gray-600 hover:text-white transition-colors">
                 <Code2 className="h-4 w-4" />
               </a>
-              <a href="#" className="text-gray-600 hover:text-white transition-colors">
+              <a
+                href="mailto:pratikrathore200@gmail.com"
+                aria-label="Email support"
+                className="text-gray-600 hover:text-white transition-colors"
+              >
                 <AtSign className="h-4 w-4" />
               </a>
             </div>

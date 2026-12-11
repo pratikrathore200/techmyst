@@ -7,6 +7,28 @@ from .base import BaseScanner
 
 logger = logging.getLogger("techmyst.scanner.subdomain")
 
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def normalize_subdomain(raw_name: str, root_domain: str) -> str | None:
+    """Validate and normalize a candidate subdomain against root_domain.
+
+    Accepts only the exact root_domain or hostnames ending with '.' + root_domain,
+    containing valid hostname characters only.
+    """
+    name = raw_name.strip().lower().rstrip(".")
+    if name.startswith("*."):
+        name = name[2:]
+    if not name or len(name) > 253:
+        return None
+    if name != root_domain and not name.endswith(f".{root_domain}"):
+        return None
+    labels = name.split(".")
+    if any(not _HOSTNAME_LABEL_RE.match(label) for label in labels):
+        return None
+    return name
+
+
 class SubdomainScanner(BaseScanner):
     def __init__(self):
         super().__init__(name="Subdomain Enumerator", slug="subdomain-enumerator")
@@ -34,12 +56,9 @@ class SubdomainScanner(BaseScanner):
                             name_value = entry.get("name_value", "")
                             # name_value can contain multiple domains separated by newlines
                             for name in name_value.split("\n"):
-                                name = name.strip().lower()
-                                # Clean up wildcard domains and filter out those not matching our domain
-                                if name.startswith("*."):
-                                    name = name[2:]
-                                if name.endswith(domain) and name != domain:
-                                    subdomains.add(name)
+                                normalized = normalize_subdomain(name, domain)
+                                if normalized:
+                                    subdomains.add(normalized)
                         return list(subdomains)
                     else:
                         logger.warning(f"crt.sh returned status {response.status_code} on attempt {attempt+1}")
@@ -72,9 +91,9 @@ class SubdomainScanner(BaseScanner):
                     for line in text.split("\n"):
                         parts = line.split(",")
                         if len(parts) >= 1:
-                            sub_domain = parts[0].strip().lower()
-                            if sub_domain.endswith(domain) and sub_domain != domain:
-                                subdomains.add(sub_domain)
+                            normalized = normalize_subdomain(parts[0], domain)
+                            if normalized:
+                                subdomains.add(normalized)
                     return list(subdomains)
                 else:
                     raise Exception(f"HackerTarget API returned status {response.status_code}")
