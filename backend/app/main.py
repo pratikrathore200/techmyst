@@ -5,6 +5,7 @@ import hmac
 import hashlib
 import logging
 import smtplib
+import urllib.parse
 from email.message import EmailMessage
 import httpx
 from typing import Dict, Any, List, Optional
@@ -16,6 +17,11 @@ from dotenv import load_dotenv
 
 from .core.database import db
 from .core.auth import verify_bearer_token, is_auth_configured
+from .core.domain_verify import (
+    normalize_domain_input,
+    verify_dns_txt,
+    verify_well_known_file,
+)
 from .scanners.manager import run_scan_background
 
 load_dotenv()
@@ -89,6 +95,19 @@ class WaitlistRequest(BaseModel):
     email: EmailStr
     plan: str = "pro"
 
+
+class DomainChallengeRequest(BaseModel):
+    domain: str
+
+
+class DomainVerifyRequest(BaseModel):
+    domain: str
+    method: str  # 'dns_txt' or 'http_file'
+
+
+ACTIVE_TOOLS = {"js-secrets-scanner", "directory-fuzzer"}
+PASSIVE_TOOLS = {"headers-checker", "subdomain-enumerator", "cors-checker"}
+
 # --- Global Caches ---
 NEWS_CACHE: Dict[str, Any] = {"data": [], "expires_at": 0}
 OPENROUTER_MODELS_CACHE: Dict[str, Any] = {"models": [], "expires_at": 0}
@@ -143,14 +162,34 @@ async def start_scan(
     authorization: Optional[str] = Header(None)
 ):
     # Check if this tool exists
-    valid_slugs = ["headers-checker", "subdomain-enumerator", "directory-fuzzer", "js-secrets-scanner", "cors-checker"]
+    valid_slugs = ACTIVE_TOOLS | PASSIVE_TOOLS
     if tool_slug not in valid_slugs:
         raise HTTPException(status_code=400, detail="Invalid scanner slug.")
 
     client_ip = request.client.host if request.client else "unknown"
 
-    # Extract verified user_id only when Supabase JWT verification succeeds
-    user_id = verify_bearer_token(authorization, required=False)
+    if tool_slug in ACTIVE_TOOLS:
+        # Active scanners require a verified logged-in user AND verified domain ownership
+        user_id = verify_bearer_token(authorization, required=True)
+        parsed_target = urllib.parse.urlparse(
+            request_data.target.strip()
+            if "://" in request_data.target
+            else f"https://{request_data.target.strip()}"
+        )
+        target_host = (parsed_target.hostname or "").strip().lower().rstrip(".")
+        if not target_host:
+            raise HTTPException(status_code=400, detail="Invalid target URL or domain.")
+        if not db.is_domain_verified(user_id, target_host):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Domain '{target_host}' is not verified for your account. "
+                    "Verify ownership via DNS TXT or /.well-known/techmyst-verify.txt in Dashboard before running active scanners."
+                ),
+            )
+    else:
+        # Passive tools remain open for any public URL (optional authenticated user)
+        user_id = verify_bearer_token(authorization, required=False)
             
     # Apply Rate Limiting: Free/Anon = 5 per minute, logged in = 20 per minute
     limit = 20 if user_id else 5
@@ -198,6 +237,75 @@ def get_user_history(authorization: Optional[str] = Header(None)):
     except Exception as e:
         logger.error(f"API Error fetching history: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch scan history.")
+
+# 4b. Domain Ownership Verification Endpoints (Required for Active Scanners)
+@app.get("/api/domains")
+def list_user_domains(authorization: Optional[str] = Header(None)):
+    user_id = verify_bearer_token(authorization, required=True)
+    return {"success": True, "domains": db.list_verified_domains(user_id)}
+
+
+@app.post("/api/domains/challenge")
+def create_domain_challenge(payload: DomainChallengeRequest, authorization: Optional[str] = Header(None)):
+    user_id = verify_bearer_token(authorization, required=True)
+    try:
+        domain = normalize_domain_input(payload.domain)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    token = f"techmyst-verify={uuid.uuid4().hex}"
+    record = db.create_or_get_domain_challenge(user_id=user_id, domain=domain, token=token)
+    return {
+        "success": True,
+        "domain": record["domain"],
+        "token": record["token"],
+        "verified": bool(record.get("verified")),
+        "instructions": {
+            "dns_txt": f"Add a TXT record on '{record['domain']}' (or '_techmyst-verify.{record['domain']}') with value: {record['token']}",
+            "http_file": f"Host a file at https://{record['domain']}/.well-known/techmyst-verify.txt containing: {record['token']}",
+        },
+    }
+
+
+@app.post("/api/domains/verify")
+async def verify_domain_ownership(payload: DomainVerifyRequest, authorization: Optional[str] = Header(None)):
+    user_id = verify_bearer_token(authorization, required=True)
+    try:
+        domain = normalize_domain_input(payload.domain)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if payload.method not in ("dns_txt", "http_file"):
+        raise HTTPException(status_code=400, detail="Verification method must be 'dns_txt' or 'http_file'.")
+
+    domains = db.list_verified_domains(user_id)
+    record = next((d for d in domains if d["domain"] == domain), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="No verification challenge found for this domain. Generate a token first.")
+
+    if payload.method == "dns_txt":
+        ok = await verify_dns_txt(domain, record["token"])
+    else:
+        ok = await verify_well_known_file(domain, record["token"])
+
+    if not ok:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Verification token not found via {payload.method} for '{domain}'. Please check DNS propagation or file contents and try again.",
+        )
+
+    updated = db.mark_domain_verified(user_id=user_id, domain=domain, method=payload.method)
+    return {"success": True, "domain": updated}
+
+
+@app.delete("/api/domains/{domain}")
+def remove_verified_domain(domain: str, authorization: Optional[str] = Header(None)):
+    user_id = verify_bearer_token(authorization, required=True)
+    deleted = db.delete_verified_domain(user_id=user_id, domain=domain)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Domain record not found.")
+    return {"success": True}
+
 
 # 5. Cached Hacker News Feed
 @app.get("/api/news")

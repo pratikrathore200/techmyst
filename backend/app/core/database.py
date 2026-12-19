@@ -98,6 +98,21 @@ class TechMystDB:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+
+        # Verified domains table for active scanners
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS verified_domains (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            token TEXT NOT NULL,
+            method TEXT,
+            verified BOOLEAN DEFAULT 0,
+            verified_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, domain)
+        )
+        """)
         
         # Seed native tools if they don't exist
         cursor.execute("SELECT COUNT(*) FROM tools")
@@ -408,6 +423,151 @@ class TechMystDB:
                 "tools_indexed": tools_indexed,
                 "native_scanners": native_scanners,
             }
+
+    # Verified Domain Ownership Operations
+    def create_or_get_domain_challenge(self, user_id: str, domain: str, token: str) -> Dict[str, Any]:
+        import uuid
+        normalized = domain.strip().lower().rstrip(".")
+        if self.use_supabase:
+            existing = (
+                self.supabase_client.table("verified_domains")
+                .select("*")
+                .eq("user_id", user_id)
+                .eq("domain", normalized)
+                .execute()
+            )
+            if existing.data:
+                return existing.data[0]
+            data = {
+                "id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "domain": normalized,
+                "token": token,
+                "verified": False,
+            }
+            res = self.supabase_client.table("verified_domains").insert(data).execute()
+            return res.data[0] if res.data else data
+
+        conn = self.get_sqlite_conn()
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM verified_domains WHERE user_id = ? AND domain = ?",
+            (user_id, normalized),
+        )
+        row = cursor.fetchone()
+        if row:
+            conn.close()
+            res = dict(row)
+            res["verified"] = bool(res["verified"])
+            return res
+
+        rec_id = str(uuid.uuid4())
+        cursor.execute(
+            "INSERT INTO verified_domains (id, user_id, domain, token, verified) VALUES (?, ?, ?, ?, 0)",
+            (rec_id, user_id, normalized, token),
+        )
+        conn.commit()
+        cursor.execute("SELECT * FROM verified_domains WHERE id = ?", (rec_id,))
+        created = dict(cursor.fetchone())
+        conn.close()
+        created["verified"] = bool(created["verified"])
+        return created
+
+    def mark_domain_verified(self, user_id: str, domain: str, method: str) -> Optional[Dict[str, Any]]:
+        from datetime import datetime, timezone
+        normalized = domain.strip().lower().rstrip(".")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if self.use_supabase:
+            res = (
+                self.supabase_client.table("verified_domains")
+                .update({"verified": True, "method": method, "verified_at": now_iso})
+                .eq("user_id", user_id)
+                .eq("domain", normalized)
+                .execute()
+            )
+            return res.data[0] if res.data else None
+
+        conn = self.get_sqlite_conn()
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE verified_domains SET verified = 1, method = ?, verified_at = ? WHERE user_id = ? AND domain = ?",
+            (method, now_iso, user_id, normalized),
+        )
+        conn.commit()
+        cursor.execute(
+            "SELECT * FROM verified_domains WHERE user_id = ? AND domain = ?",
+            (user_id, normalized),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        res = dict(row)
+        res["verified"] = bool(res["verified"])
+        return res
+
+    def list_verified_domains(self, user_id: str) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            res = (
+                self.supabase_client.table("verified_domains")
+                .select("*")
+                .eq("user_id", user_id)
+                .order("created_at", desc=True)
+                .execute()
+            )
+            return res.data or []
+
+        conn = self.get_sqlite_conn()
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM verified_domains WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["verified"] = bool(d["verified"])
+            items.append(d)
+        return items
+
+    def is_domain_verified(self, user_id: str, hostname: str) -> bool:
+        target_host = hostname.strip().lower().rstrip(".")
+        domains = self.list_verified_domains(user_id)
+        for entry in domains:
+            if not entry.get("verified"):
+                continue
+            verified_domain = entry["domain"].strip().lower().rstrip(".")
+            if target_host == verified_domain or target_host.endswith(f".{verified_domain}"):
+                return True
+        return False
+
+    def delete_verified_domain(self, user_id: str, domain: str) -> bool:
+        normalized = domain.strip().lower().rstrip(".")
+        if self.use_supabase:
+            res = (
+                self.supabase_client.table("verified_domains")
+                .delete()
+                .eq("user_id", user_id)
+                .eq("domain", normalized)
+                .execute()
+            )
+            return bool(res.data)
+
+        conn = self.get_sqlite_conn()
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM verified_domains WHERE user_id = ? AND domain = ?",
+            (user_id, normalized),
+        )
+        deleted = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return deleted
 
 # Export singleton DB
 db = TechMystDB()

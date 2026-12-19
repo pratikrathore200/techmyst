@@ -46,6 +46,7 @@ export default function ScannerPage() {
   const { token, user, isAuthConfigured } = useAuth();
   
   const details = SCANNER_DETAILS[slug];
+  const isActiveTool = slug === 'js-secrets-scanner' || slug === 'directory-fuzzer';
   
   // State for normal scanners
   const [target, setTarget] = useState('');
@@ -346,6 +347,32 @@ export default function ScannerPage() {
       ) : (
         /* --- Active Scanners Panel --- */
         <div className="space-y-8">
+          {isActiveTool && (
+            <div className="rounded border border-cyber-purple/30 bg-cyber-purple/5 p-4 font-mono text-xs text-gray-300 space-y-1.5">
+              <div className="font-bold text-cyber-purple uppercase">Verified Domain Required</div>
+              {!isAuthConfigured ? (
+                <p className="text-gray-400">
+                  Active scanners are currently disabled because Supabase authentication is not configured on this deployment.
+                </p>
+              ) : !user ? (
+                <p className="text-gray-400">
+                  Log in and verify domain ownership (DNS TXT or <code>/.well-known/techmyst-verify.txt</code>) in your{' '}
+                  <Link to="/login" className="text-cyber-cyan hover:underline font-bold">
+                    account
+                  </Link>{' '}
+                  to run this active scanner.
+                </p>
+              ) : (
+                <p className="text-gray-400">
+                  This active scanner runs only on domains verified for your account. Manage verified domains in your{' '}
+                  <Link to="/dashboard" className="text-cyber-cyan hover:underline font-bold">
+                    Dashboard
+                  </Link>.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Target Input form */}
           <form
             onSubmit={(e) => { e.preventDefault(); triggerScan(); }}

@@ -114,3 +114,64 @@ def test_scan_ignores_spoofed_bearer_when_auth_unconfigured(isolated_client, mon
     scan_id = res.json()["scan_id"]
     scan_row = main_module.db.get_scan(scan_id)
     assert scan_row["user_id"] is None
+
+
+def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_client, monkeypatch):
+    secret = "super-secret-supabase-jwt-test-key-32bytes"
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
+
+    async def noop_bg(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
+
+    # Passive tool works anonymously on any public URL
+    passive_res = isolated_client.post("/api/scan/headers-checker", json={"target": "https://example.com"})
+    assert passive_res.status_code == 200
+
+    # Active tool without auth must fail 401
+    anon_active = isolated_client.post("/api/scan/js-secrets-scanner", json={"target": "https://example.com"})
+    assert anon_active.status_code == 401
+
+    valid_jwt = jwt.encode(
+        {"sub": "user-uuid-verify-1", "aud": "authenticated", "exp": int(time.time()) + 300},
+        secret,
+        algorithm="HS256",
+    )
+    auth_headers = {"Authorization": f"Bearer {valid_jwt}"}
+
+    # Active tool on unverified domain must fail 403
+    unverified_res = isolated_client.post(
+        "/api/scan/js-secrets-scanner",
+        json={"target": "https://example.com"},
+        headers=auth_headers,
+    )
+    assert unverified_res.status_code == 403
+
+    # Create challenge & verify via mocked .well-known check
+    monkeypatch.setattr("app.main.safe_resolve", lambda host: "93.184.216.34", raising=False)
+    monkeypatch.setattr("app.core.domain_verify.safe_resolve", lambda host: "93.184.216.34")
+    ch = isolated_client.post("/api/domains/challenge", json={"domain": "example.com"}, headers=auth_headers)
+    assert ch.status_code == 200
+    token = ch.json()["token"]
+    assert token.startswith("techmyst-verify=")
+
+    async def fake_well_known(domain, expected):
+        return domain == "example.com" and expected == token
+
+    monkeypatch.setattr(main_module, "verify_well_known_file", fake_well_known)
+    ver = isolated_client.post(
+        "/api/domains/verify",
+        json={"domain": "example.com", "method": "http_file"},
+        headers=auth_headers,
+    )
+    assert ver.status_code == 200
+    assert ver.json()["domain"]["verified"] is True
+
+    # Now active tool succeeds for verified apex and its subdomains
+    ok_res = isolated_client.post(
+        "/api/scan/js-secrets-scanner",
+        json={"target": "https://app.example.com/"},
+        headers=auth_headers,
+    )
+    assert ok_res.status_code == 200
