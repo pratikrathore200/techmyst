@@ -43,7 +43,7 @@ export default function ScannerPage() {
   const { slug } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { token, user } = useAuth();
+  const { token, user, isAuthConfigured } = useAuth();
   
   const details = SCANNER_DETAILS[slug];
   
@@ -246,7 +246,12 @@ export default function ScannerPage() {
       {/* --- SSRF Collaborator Panel --- */}
       {slug === "ssrf-collaborator" ? (
         <div className="space-y-6">
-          {!user ? (
+          {!isAuthConfigured ? (
+            <div className="rounded border border-cyber-red/20 bg-cyber-red/5 p-6 text-center font-mono text-xs text-gray-400 max-w-md mx-auto space-y-3">
+              <Shield className="h-8 w-8 text-cyber-red mx-auto" />
+              <p>SSRF Collaborator is disabled because user authentication (Supabase) is not configured on this deployment.</p>
+            </div>
+          ) : !user ? (
             <div className="rounded border border-cyber-purple/20 bg-cyber-purple/5 p-6 text-center font-mono text-xs text-gray-400 max-w-md mx-auto space-y-3">
               <Shield className="h-8 w-8 text-cyber-purple mx-auto animate-pulse" />
               <p>SSRF Collaborator logs are private. Log in to generate a callback listener URL.</p>

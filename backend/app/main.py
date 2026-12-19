@@ -15,6 +15,7 @@ from pydantic import BaseModel, EmailStr
 from dotenv import load_dotenv
 
 from .core.database import db
+from .core.auth import verify_bearer_token, is_auth_configured
 from .scanners.manager import run_scan_background
 
 load_dotenv()
@@ -106,7 +107,11 @@ async def startup_event():
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "healthy", "database": "supabase" if db.use_supabase else "sqlite"}
+    return {
+        "status": "healthy",
+        "database": "supabase" if db.use_supabase else "sqlite",
+        "auth_configured": is_auth_configured(),
+    }
 
 
 @app.get("/api/stats")
@@ -143,17 +148,9 @@ async def start_scan(
         raise HTTPException(status_code=400, detail="Invalid scanner slug.")
 
     client_ip = request.client.host if request.client else "unknown"
-    
-    # Simple auth extraction from header (for local testing/Supabase JWT mapping)
-    user_id = None
-    if authorization and authorization.startswith("Bearer "):
-        # Real verification would decrypt JWT with Supabase secret,
-        # for this pass we can decode/parse user id or support anonymous
-        # We will assume a mock user ID for testing or allow anonymous
-        token = authorization.split(" ")[1]
-        # In mock mode, we accept the token string as user_id directly
-        if len(token) > 10:
-            user_id = token[:36] # simulate UUID length
+
+    # Extract verified user_id only when Supabase JWT verification succeeds
+    user_id = verify_bearer_token(authorization, required=False)
             
     # Apply Rate Limiting: Free/Anon = 5 per minute, logged in = 20 per minute
     limit = 20 if user_id else 5
@@ -194,11 +191,7 @@ def get_scan_status(scan_id: str):
 # 4. User Scan History
 @app.get("/api/scan/history")
 def get_user_history(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or invalid authentication token.")
-    
-    # Retrieve user_id from token
-    user_id = authorization.split(" ")[1][:36]
+    user_id = verify_bearer_token(authorization, required=True)
     try:
         history = db.get_scan_history(user_id)
         return {"success": True, "history": history}
@@ -300,10 +293,7 @@ async def ssrf_callback_handler(token: str, request: Request):
 # 7. Generate SSRF Collaborator URL
 @app.post("/api/scan/ssrf/generate")
 def generate_ssrf_url(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Authentication required.")
-        
-    user_id = authorization.split(" ")[1][:36]
+    user_id = verify_bearer_token(authorization, required=True)
     token = uuid.uuid4().hex # Random hex string
     token_id = str(uuid.uuid4())
     
@@ -324,10 +314,7 @@ def generate_ssrf_url(authorization: Optional[str] = Header(None)):
 # 8. Retrieve SSRF Callbacks
 @app.get("/api/scan/ssrf/history")
 def get_ssrf_history(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Authentication required.")
-        
-    user_id = authorization.split(" ")[1][:36]
+    user_id = verify_bearer_token(authorization, required=True)
     try:
         callbacks = db.get_ssrf_callbacks(user_id)
         return {"success": True, "callbacks": callbacks}

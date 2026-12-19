@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { Shield, Menu, X, LogOut, LayoutDashboard, Terminal } from 'lucide-react';
 
 export default function Header() {
-  const { user, logout } = useAuth();
+  const { user, logout, isAuthConfigured } = useAuth();
   const location = useLocation();
   const [isOpen, setIsOpen] = useState(false);
 
@@ -47,7 +47,11 @@ export default function Header() {
 
           {/* User Section (Desktop) */}
           <div className="hidden md:flex items-center gap-4">
-            {user ? (
+            {!isAuthConfigured ? (
+              <span className="rounded border border-gray-800 bg-gray-950/60 px-3 py-1.5 font-mono text-[10px] text-gray-500">
+                ACCOUNTS_OFFLINE
+              </span>
+            ) : user ? (
               <>
                 <Link
                   to="/dashboard"
@@ -105,7 +109,11 @@ export default function Header() {
             </Link>
           ))}
           <hr className="border-gray-800 my-2" />
-          {user ? (
+          {!isAuthConfigured ? (
+            <div className="rounded border border-gray-800 bg-gray-950/60 py-2 text-center font-mono text-xs text-gray-500">
+              Accounts offline (Supabase not configured)
+            </div>
+          ) : user ? (
             <div className="space-y-2">
               <Link
                 to="/dashboard"
