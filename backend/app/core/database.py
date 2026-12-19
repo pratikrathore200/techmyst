@@ -537,11 +537,15 @@ class TechMystDB:
 
     def is_domain_verified(self, user_id: str, hostname: str) -> bool:
         target_host = hostname.strip().lower().rstrip(".")
+        if not target_host:
+            return False
         domains = self.list_verified_domains(user_id)
         for entry in domains:
             if not entry.get("verified"):
                 continue
-            verified_domain = entry["domain"].strip().lower().rstrip(".")
+            verified_domain = (entry.get("domain") or "").strip().lower().rstrip(".")
+            if not verified_domain:
+                continue
             if target_host == verified_domain or target_host.endswith(f".{verified_domain}"):
                 return True
         return False

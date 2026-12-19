@@ -1,5 +1,6 @@
 import jwt
 import time
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from app.core.database import TechMystDB
@@ -175,3 +176,57 @@ def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_cli
         headers=auth_headers,
     )
     assert ok_res.status_code == 200
+
+
+def test_verified_domain_matching_exact_rules(tmp_path):
+    test_db = TechMystDB.__new__(TechMystDB)
+    test_db.use_supabase = False
+    test_db.supabase_client = None
+    test_db.sqlite_conn_str = str(tmp_path / "domain_match.db")
+    test_db._init_sqlite()
+
+    test_db.create_or_get_domain_challenge("u1", "example.com", "techmyst-verify=abc")
+    test_db.mark_domain_verified("u1", "example.com", "dns_txt")
+
+    assert test_db.is_domain_verified("u1", "example.com") is True
+    assert test_db.is_domain_verified("u1", "api.example.com") is True
+    assert test_db.is_domain_verified("u1", "a.b.example.com") is True
+
+    # Must NOT match lookalikes or suffix hijacks
+    assert test_db.is_domain_verified("u1", "badexample.com") is False
+    assert test_db.is_domain_verified("u1", "example.com.evil.com") is False
+    assert test_db.is_domain_verified("u1", "not-example.com") is False
+    assert test_db.is_domain_verified("u1", "") is False
+
+
+@pytest.mark.asyncio
+async def test_domain_verify_uses_safe_client(monkeypatch):
+    from app.core import domain_verify
+    from app.scanners.base import BaseScanner, SafeAsyncClient
+
+    used_clients = []
+    orig_get_async_client = BaseScanner.get_async_client
+
+    def spy_get_async_client(self, timeout=10.0, allow_cross_host_redirects=True):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "cloudflare-dns" in request.url.host:
+                return httpx.Response(200, json={"Answer": [{"data": '"techmyst-verify=tok123"'}]})
+            if request.url.path == "/.well-known/techmyst-verify.txt":
+                return httpx.Response(200, text="techmyst-verify=tok123")
+            return httpx.Response(404)
+
+        client = SafeAsyncClient(
+            transport=httpx.MockTransport(handler),
+            allow_cross_host_redirects=allow_cross_host_redirects,
+            timeout=timeout,
+        )
+        used_clients.append(type(client))
+        return client
+
+    monkeypatch.setattr("app.scanners.base.safe_resolve", lambda host: "93.184.216.34")
+    monkeypatch.setattr(BaseScanner, "get_async_client", spy_get_async_client)
+
+    assert await domain_verify.verify_dns_txt("example.com", "techmyst-verify=tok123") is True
+    assert await domain_verify.verify_well_known_file("example.com", "techmyst-verify=tok123") is True
+    assert len(used_clients) == 2
+    assert all(c is SafeAsyncClient for c in used_clients)

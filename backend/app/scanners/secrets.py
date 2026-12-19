@@ -149,8 +149,9 @@ class SecretsScanner(BaseScanner):
             }
 
         try:
-            async with self.get_async_client() as client:
-                # 1. Fetch main page
+            target_host = (urllib.parse.urlparse(validated_url).hostname or "").lower()
+            async with self.get_async_client(allow_cross_host_redirects=False) as client:
+                # 1. Fetch main page (active scan: never follow cross-host redirects)
                 response = await client.get(validated_url)
                 if response.status_code != 200:
                     return {
@@ -163,11 +164,12 @@ class SecretsScanner(BaseScanner):
                 parser.feed(response.text)
                 script_urls = parser.scripts
                 
-                # 3. Resolve script URLs and filter them
+                # 3. Resolve script URLs and restrict active scans to the target host
                 resolved_scripts = []
                 for src in script_urls:
                     abs_url = urllib.parse.urljoin(validated_url, src)
-                    if self.should_scan_script(abs_url):
+                    script_host = (urllib.parse.urlparse(abs_url).hostname or "").lower()
+                    if script_host == target_host and self.should_scan_script(abs_url):
                         resolved_scripts.append(abs_url)
                         
                 # Remove duplicates

@@ -29,14 +29,15 @@ def normalize_domain_input(raw_domain: str) -> str:
 
 
 async def verify_dns_txt(domain: str, expected_token: str) -> bool:
-    """Check DNS TXT records via public DNS-over-HTTPS for expected_token."""
+    """Check DNS TXT records via public DNS-over-HTTPS using the SSRF-safe client."""
     query_names = [domain, f"_techmyst-verify.{domain}"]
     endpoints = [
         ("https://cloudflare-dns.com/dns-query", {"Accept": "application/dns-json"}),
         ("https://dns.google/resolve", {}),
     ]
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    scanner = BaseScanner("Domain Verifier", "domain-verify")
+    async with scanner.get_async_client(timeout=8.0, allow_cross_host_redirects=False) as client:
         for qname in query_names:
             for endpoint, headers in endpoints:
                 try:
@@ -54,12 +55,17 @@ async def verify_dns_txt(domain: str, expected_token: str) -> bool:
 
 
 async def verify_well_known_file(domain: str, expected_token: str) -> bool:
-    """Check /.well-known/techmyst-verify.txt via SSRF-safe BaseScanner fetch."""
+    """Check /.well-known/techmyst-verify.txt via SSRF-safe BaseScanner fetch (no cross-host redirects)."""
     scanner = BaseScanner("Domain Verifier", "domain-verify")
     for scheme in ("https", "http"):
         url = f"{scheme}://{domain}/.well-known/techmyst-verify.txt"
         try:
-            response = await scanner.safe_fetch(url, method="GET", timeout=8.0)
+            response = await scanner.safe_fetch(
+                url,
+                method="GET",
+                timeout=8.0,
+                allow_cross_host_redirects=False,
+            )
             if response.status_code == 200 and expected_token in response.text:
                 return True
         except Exception:

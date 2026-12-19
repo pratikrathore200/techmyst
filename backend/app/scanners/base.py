@@ -2,10 +2,16 @@ import socket
 import ipaddress
 import urllib.parse
 import asyncio
+import contextvars
 import httpx
 import httpcore
 import logging
 from typing import Optional, Dict, Any
+
+# Per-task pinned DNS map so validation and TCP connect share one DNS lookup
+_PINNED_HOST_IPS: contextvars.ContextVar[Optional[Dict[str, str]]] = contextvars.ContextVar(
+    "_PINNED_HOST_IPS", default=None
+)
 
 # Configure logger
 logger = logging.getLogger("techmyst.scanner")
@@ -112,6 +118,12 @@ def safe_resolve(host: str) -> str:
 
 def validate_safe_http_url(raw_url: str, resolve_dns: bool = True) -> str:
     """Validate an http/https URL (ports 80/443 only, no embedded credentials, safe public host)."""
+    clean_url, _ = validate_and_resolve_http_url(raw_url, resolve_dns=resolve_dns)
+    return clean_url
+
+
+def validate_and_resolve_http_url(raw_url: str, resolve_dns: bool = True) -> tuple[str, Optional[str]]:
+    """Validate an http/https URL and optionally resolve its host once to a safe IP."""
     parsed = urllib.parse.urlparse(raw_url.strip())
     if not parsed.scheme:
         parsed = urllib.parse.urlparse(f"https://{raw_url.strip()}")
@@ -135,15 +147,16 @@ def validate_safe_http_url(raw_url: str, resolve_dns: bool = True) -> str:
     if port is not None and port not in ALLOWED_PORTS:
         raise ValueError(f"Port {port} is blocked. Only ports 80 and 443 are allowed.")
 
+    resolved_ip: Optional[str] = None
     if resolve_dns:
-        safe_resolve(host)
+        resolved_ip = safe_resolve(host)
 
     # Preserve IPv6 brackets in reconstructed URL if needed
     formatted_host = f"[{host}]" if ":" in host else host
     port_part = f":{port}" if port else ""
     path_part = parsed.path if parsed.path else "/"
     query_part = f"?{parsed.query}" if parsed.query else ""
-    return f"{scheme}://{formatted_host}{port_part}{path_part}{query_part}"
+    return f"{scheme}://{formatted_host}{port_part}{path_part}{query_part}", resolved_ip
 
 
 class SafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
@@ -162,7 +175,11 @@ class SafeAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         if port not in ALLOWED_PORTS:
             raise ValueError(f"Port {port} is blocked. Only ports 80 and 443 are allowed.")
-        safe_ip = await asyncio.to_thread(safe_resolve, host)
+        pinned = _PINNED_HOST_IPS.get()
+        if pinned and host.lower() in pinned:
+            safe_ip = pinned[host.lower()]
+        else:
+            safe_ip = await asyncio.to_thread(safe_resolve, host)
         return await self._backend.connect_tcp(
             host=safe_ip,
             port=port,
@@ -221,12 +238,14 @@ class SafeAsyncClient(httpx.AsyncClient):
         *args,
         max_redirects: int = MAX_REDIRECTS,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
+        allow_cross_host_redirects: bool = True,
         **kwargs,
     ):
         kwargs.setdefault("follow_redirects", False)
         super().__init__(*args, **kwargs)
         self._safe_max_redirects = max_redirects
         self._safe_max_bytes = max_response_bytes
+        self._allow_cross_host_redirects = allow_cross_host_redirects
 
     @staticmethod
     def _strip_sensitive_headers(headers: httpx.Headers) -> httpx.Headers:
@@ -280,10 +299,11 @@ class SafeAsyncClient(httpx.AsyncClient):
     ) -> httpx.Response:
         # Never forward authorization/cookie credentials on outbound scanner requests
         current_headers = self._strip_sensitive_headers(request.headers)
-        validate_safe_http_url(str(request.url), resolve_dns=True)
+        validated_url, pinned_ip = validate_and_resolve_http_url(str(request.url), resolve_dns=True)
+        initial_host = (urllib.parse.urlparse(validated_url).hostname or "").lower()
         current_request = self.build_request(
             method=request.method,
-            url=request.url,
+            url=validated_url,
             headers=current_headers,
             content=request.content,
         )
@@ -296,7 +316,13 @@ class SafeAsyncClient(httpx.AsyncClient):
         redirects_followed = 0
         history = []
         while True:
-            response = await self._send_with_size_cap(current_request)
+            req_host = (current_request.url.host or "").lower()
+            token = _PINNED_HOST_IPS.set({req_host: pinned_ip} if pinned_ip else None)
+            try:
+                response = await self._send_with_size_cap(current_request)
+            finally:
+                _PINNED_HOST_IPS.reset(token)
+
             response.history = list(history)
 
             if not (should_follow and response.is_redirect):
@@ -314,7 +340,13 @@ class SafeAsyncClient(httpx.AsyncClient):
                 )
 
             next_url = str(current_request.url.join(location))
-            validated_next_url = validate_safe_http_url(next_url, resolve_dns=True)
+            validated_next_url, next_pinned_ip = validate_and_resolve_http_url(next_url, resolve_dns=True)
+            next_host = (urllib.parse.urlparse(validated_next_url).hostname or "").lower()
+            if not self._allow_cross_host_redirects and next_host != initial_host:
+                raise ValueError(
+                    f"Cross-host redirect from '{initial_host}' to '{next_host}' is blocked."
+                )
+            pinned_ip = next_pinned_ip
 
             history.append(response)
             next_method = (
@@ -365,7 +397,11 @@ class BaseScanner:
         safe_resolve(cleaned)
         return cleaned
 
-    def get_async_client(self, timeout: float = 10.0) -> SafeAsyncClient:
+    def get_async_client(
+        self,
+        timeout: float = 10.0,
+        allow_cross_host_redirects: bool = True,
+    ) -> SafeAsyncClient:
         """Get an async httpx client with SSRF pinning, 3-redirect cap, 2MB cap, and strict timeouts."""
         clamped_timeout = httpx.Timeout(
             connect=min(5.0, timeout),
@@ -380,6 +416,7 @@ class BaseScanner:
         return SafeAsyncClient(
             transport=transport,
             follow_redirects=False,
+            allow_cross_host_redirects=allow_cross_host_redirects,
             timeout=clamped_timeout,
             headers={"User-Agent": "TechMystScanner/1.0 (+https://techmyst.netlify.app/terms)"},
         )
@@ -410,10 +447,14 @@ class BaseScanner:
         method: str = "GET",
         timeout: float = 10.0,
         headers: Optional[Dict[str, str]] = None,
+        allow_cross_host_redirects: bool = True,
     ) -> httpx.Response:
         """Execute a single SSRF-safe HTTP request using SafeAsyncClient."""
         validated_url = self.validate_target_url(url)
-        async with self.get_async_client(timeout=timeout) as client:
+        async with self.get_async_client(
+            timeout=timeout,
+            allow_cross_host_redirects=allow_cross_host_redirects,
+        ) as client:
             return await client.request(method=method, url=validated_url, headers=headers)
 
     async def run(self, target: str) -> Dict[str, Any]:

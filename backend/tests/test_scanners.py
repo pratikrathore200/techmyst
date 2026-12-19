@@ -193,7 +193,9 @@ async def test_secrets_scanner_runs_and_masks_to_first_4_chars(monkeypatch):
     monkeypatch.setattr(
         scanner,
         "get_async_client",
-        lambda timeout=10.0: httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout),
+        lambda timeout=10.0, allow_cross_host_redirects=True: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), timeout=timeout
+        ),
     )
 
     res = await scanner.run("https://example.com")
@@ -210,3 +212,101 @@ async def test_secrets_scanner_runs_and_masks_to_first_4_chars(monkeypatch):
     assert "CDEF" not in combined_snippets
     assert "supersecret9876" not in combined_snippets
     assert "9876" not in combined_snippets
+
+
+@pytest.mark.asyncio
+async def test_safe_fetch_pins_validated_ip_against_dns_rebinding_and_preserves_host(monkeypatch):
+    import httpcore
+    from app.scanners.base import BaseScanner
+
+    dns_calls = []
+
+    def rebinding_getaddrinfo(host, *_args, **_kwargs):
+        dns_calls.append(host)
+        # First lookup returns safe public IP; any subsequent lookup flips to 127.0.0.1!
+        ip = "93.184.216.34" if len(dns_calls) == 1 else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding_getaddrinfo)
+
+    captured_tcp = {}
+    captured_tls = {}
+    captured_http_headers = {}
+
+    class FakeStream(httpcore.AsyncNetworkStream):
+        async def read(self, max_bytes, timeout=None):
+            return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+        async def write(self, buffer, timeout=None):
+            captured_http_headers["raw"] = captured_http_headers.get("raw", b"") + bytes(buffer)
+
+        async def aclose(self):
+            return None
+
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            captured_tls["server_hostname"] = server_hostname
+            return self
+
+        def get_extra_info(self, info):
+            return None
+
+    class FakeBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            captured_tcp["host"] = host
+            captured_tcp["port"] = port
+            return FakeStream()
+
+        async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+            raise AssertionError("unix socket should not be called")
+
+        async def sleep(self, seconds):
+            return None
+
+    scanner = BaseScanner("Test", "test")
+    async with scanner.get_async_client() as client:
+        client._transport._pool = httpcore.AsyncConnectionPool(
+            network_backend=httpcore.AsyncNetworkBackend()  # replaced below
+        )
+        from app.scanners.base import SafeAsyncNetworkBackend
+        client._transport._pool = httpcore.AsyncConnectionPool(
+            network_backend=SafeAsyncNetworkBackend(backend=FakeBackend())
+        )
+        res = await client.get("https://rebind.example/ping")
+        assert res.status_code == 200
+        assert res.text == "ok"
+
+    # Only ONE DNS lookup occurred; TCP connected to the pinned IP; SNI & Host kept hostname
+    assert len(dns_calls) == 1
+    assert captured_tcp["host"] == "93.184.216.34"
+    assert captured_tcp["port"] == 443
+    assert captured_tls["server_hostname"] == "rebind.example"
+    assert b"Host: rebind.example\r\n" in captured_http_headers["raw"]
+
+
+@pytest.mark.asyncio
+async def test_active_secrets_scanner_blocks_cross_host_redirects(monkeypatch):
+    monkeypatch.setattr("app.scanners.base.safe_resolve", lambda host: "93.184.216.34")
+    requested_hosts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        if request.url.host == "verified.example":
+            return httpx.Response(302, headers={"Location": "https://unverified-victim.example/secret.js"})
+        return httpx.Response(200, text="should never be fetched")
+
+    scanner = SecretsScanner()
+    base_get_client = scanner.get_async_client
+    monkeypatch.setattr(
+        scanner,
+        "get_async_client",
+        lambda timeout=10.0, allow_cross_host_redirects=True: type(base_get_client())(
+            transport=httpx.MockTransport(handler),
+            allow_cross_host_redirects=allow_cross_host_redirects,
+            timeout=timeout,
+        ),
+    )
+
+    res = await scanner.run("https://verified.example")
+    assert res["success"] is False
+    assert "Cross-host redirect" in res["error"]
+    assert requested_hosts == ["verified.example"]
