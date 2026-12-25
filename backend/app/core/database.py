@@ -44,9 +44,18 @@ class TechMystDB:
             target TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'queued',
             result TEXT, -- Stored as JSON string
+            consent_ip TEXT,
+            consent_at TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        # Migrate existing local SQLite scans table if consent columns are missing
+        cursor.execute("PRAGMA table_info(scans)")
+        scan_cols = {row[1] for row in cursor.fetchall()}
+        if "consent_ip" not in scan_cols:
+            cursor.execute("ALTER TABLE scans ADD COLUMN consent_ip TEXT")
+        if "consent_at" not in scan_cols:
+            cursor.execute("ALTER TABLE scans ADD COLUMN consent_at TEXT")
         
         # SSRF callbacks table
         cursor.execute("""
@@ -134,13 +143,23 @@ class TechMystDB:
         return sqlite3.connect(self.sqlite_conn_str)
 
     # Scans Operations
-    def create_scan(self, scan_id: str, tool_slug: str, target: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    def create_scan(
+        self,
+        scan_id: str,
+        tool_slug: str,
+        target: str,
+        user_id: Optional[str] = None,
+        consent_ip: Optional[str] = None,
+        consent_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
         if self.use_supabase:
             data = {
                 "id": scan_id,
                 "tool_slug": tool_slug,
                 "target": target,
-                "status": "queued"
+                "status": "queued",
+                "consent_ip": consent_ip,
+                "consent_at": consent_at,
             }
             if user_id:
                 data["user_id"] = user_id
@@ -150,12 +169,20 @@ class TechMystDB:
             conn = self.get_sqlite_conn()
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO scans (id, user_id, tool_slug, target, status) VALUES (?, ?, ?, ?, 'queued')",
-                (scan_id, user_id, tool_slug, target)
+                "INSERT INTO scans (id, user_id, tool_slug, target, status, consent_ip, consent_at) VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+                (scan_id, user_id, tool_slug, target, consent_ip, consent_at),
             )
             conn.commit()
             conn.close()
-            return {"id": scan_id, "user_id": user_id, "tool_slug": tool_slug, "target": target, "status": "queued"}
+            return {
+                "id": scan_id,
+                "user_id": user_id,
+                "tool_slug": tool_slug,
+                "target": target,
+                "status": "queued",
+                "consent_ip": consent_ip,
+                "consent_at": consent_at,
+            }
 
     def update_scan(self, scan_id: str, status: str, result: Optional[Dict[str, Any]] = None) -> None:
         if self.use_supabase:

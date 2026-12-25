@@ -108,13 +108,15 @@ def test_scan_ignores_spoofed_bearer_when_auth_unconfigured(isolated_client, mon
     monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
     res = isolated_client.post(
         "/api/scan/headers-checker",
-        json={"target": "https://example.com"},
+        json={"target": "https://example.com", "authorized_consent": True},
         headers={"Authorization": "Bearer spoofed-user-id-9999999999"},
     )
     assert res.status_code == 200
     scan_id = res.json()["scan_id"]
     scan_row = main_module.db.get_scan(scan_id)
     assert scan_row["user_id"] is None
+    assert scan_row["consent_at"] is not None
+    assert scan_row["consent_ip"] is not None
 
 
 def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_client, monkeypatch):
@@ -127,11 +129,17 @@ def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_cli
     monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
 
     # Passive tool works anonymously on any public URL
-    passive_res = isolated_client.post("/api/scan/headers-checker", json={"target": "https://example.com"})
+    passive_res = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com", "authorized_consent": True},
+    )
     assert passive_res.status_code == 200
 
     # Active tool without auth must fail 401
-    anon_active = isolated_client.post("/api/scan/js-secrets-scanner", json={"target": "https://example.com"})
+    anon_active = isolated_client.post(
+        "/api/scan/js-secrets-scanner",
+        json={"target": "https://example.com", "authorized_consent": True},
+    )
     assert anon_active.status_code == 401
 
     valid_jwt = jwt.encode(
@@ -144,7 +152,7 @@ def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_cli
     # Active tool on unverified domain must fail 403
     unverified_res = isolated_client.post(
         "/api/scan/js-secrets-scanner",
-        json={"target": "https://example.com"},
+        json={"target": "https://example.com", "authorized_consent": True},
         headers=auth_headers,
     )
     assert unverified_res.status_code == 403
@@ -172,7 +180,7 @@ def test_active_tools_require_verified_domain_and_passive_stay_open(isolated_cli
     # Now active tool succeeds for verified apex and its subdomains
     ok_res = isolated_client.post(
         "/api/scan/js-secrets-scanner",
-        json={"target": "https://app.example.com/"},
+        json={"target": "https://app.example.com/", "authorized_consent": True},
         headers=auth_headers,
     )
     assert ok_res.status_code == 200
@@ -256,7 +264,7 @@ def test_fuzzer_feature_flag_default_off_and_verified_when_on(isolated_client, m
     # Disabled by default -> 503 even with verified domain
     disabled_res = isolated_client.post(
         "/api/scan/directory-fuzzer",
-        json={"target": "https://example.com"},
+        json={"target": "https://example.com", "authorized_consent": True},
         headers=auth_headers,
     )
     assert disabled_res.status_code == 503
@@ -266,7 +274,64 @@ def test_fuzzer_feature_flag_default_off_and_verified_when_on(isolated_client, m
     assert isolated_client.get("/api/health").json()["fuzzer_enabled"] is True
     enabled_res = isolated_client.post(
         "/api/scan/directory-fuzzer",
-        json={"target": "https://example.com"},
+        json={"target": "https://example.com", "authorized_consent": True},
         headers=auth_headers,
     )
     assert enabled_res.status_code == 200
+
+
+def test_consent_required_and_proxy_ip_rate_limit_and_turnstile(isolated_client, monkeypatch):
+    async def noop_bg(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
+
+    # 1. Missing authorization consent -> 400
+    no_consent = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com"},
+    )
+    assert no_consent.status_code == 400
+
+    # 2. Turnstile required on anonymous scans when TURNSTILE_SECRET_KEY is configured
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "turnstile-test-secret")
+    missing_captcha = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com", "authorized_consent": True},
+        headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+    )
+    assert missing_captcha.status_code == 400
+
+    async def fake_turnstile_ok(token, ip):
+        if token != "valid-cf-token":
+            raise main_module.HTTPException(status_code=403, detail="CAPTCHA verification failed.")
+
+    monkeypatch.setattr(main_module, "verify_turnstile_token", fake_turnstile_ok)
+
+    # 3. Proxy X-Forwarded-For real client IP used for consent_ip and rate limit (5/min anon)
+    for _ in range(5):
+        ok = isolated_client.post(
+            "/api/scan/headers-checker",
+            json={"target": "https://example.com", "authorized_consent": True, "turnstile_token": "valid-cf-token"},
+            headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+        )
+        assert ok.status_code == 200
+        row = main_module.db.get_scan(ok.json()["scan_id"])
+        assert row["consent_ip"] == "203.0.113.10"
+        assert row["consent_at"] is not None
+
+    # 6th request from same X-Forwarded-For IP -> 429
+    limited = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com", "authorized_consent": True, "turnstile_token": "valid-cf-token"},
+        headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+    )
+    assert limited.status_code == 429
+
+    # Different X-Forwarded-For IP is not blocked by the first IP's quota
+    other_ip = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com", "authorized_consent": True, "turnstile_token": "valid-cf-token"},
+        headers={"X-Forwarded-For": "198.51.100.25, 10.0.0.1"},
+    )
+    assert other_ip.status_code == 200

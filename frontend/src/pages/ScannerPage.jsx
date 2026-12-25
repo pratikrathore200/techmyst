@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import ScannerTerminal from '../components/ScannerTerminal';
@@ -47,10 +47,15 @@ export default function ScannerPage() {
   
   const details = SCANNER_DETAILS[slug];
   const isActiveTool = slug === 'js-secrets-scanner' || slug === 'directory-fuzzer';
+  const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
   const [fuzzerEnabled, setFuzzerEnabled] = useState(false);
-  
+
   // State for normal scanners
   const [target, setTarget] = useState('');
+  const [authorizedConsent, setAuthorizedConsent] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const turnstileRef = useRef(null);
+  const turnstileWidgetId = useRef(null);
   const [status, setStatus] = useState('idle'); // 'idle', 'queued', 'running', 'completed', 'failed'
   const [logs, setLogs] = useState([]);
   const [result, setResult] = useState(null);
@@ -105,7 +110,7 @@ export default function ScannerPage() {
 
   const triggerScan = async (scanTarget) => {
     const targetToScan = (scanTarget || target).trim();
-    if (!targetToScan) return;
+    if (!targetToScan || !authorizedConsent) return;
 
     setStatus('queued');
     setResult(null);
@@ -118,7 +123,11 @@ export default function ScannerPage() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ target: targetToScan })
+        body: JSON.stringify({
+          target: targetToScan,
+          authorized_consent: authorizedConsent,
+          ...(turnstileToken ? { turnstile_token: turnstileToken } : {})
+        })
       });
 
       const data = await response.json();
@@ -132,6 +141,11 @@ export default function ScannerPage() {
     } catch (err) {
       setStatus('failed');
       setLogs(prev => [...prev, `[ERROR] Failed to schedule scan: ${err.message}`]);
+    } finally {
+      if (window.turnstile && turnstileWidgetId.current !== null) {
+        window.turnstile.reset(turnstileWidgetId.current);
+        setTurnstileToken('');
+      }
     }
   };
 
@@ -155,14 +169,50 @@ export default function ScannerPage() {
     }
   };
 
-  // Check search query parameters on load (for quick scan redirect from home)
+  // Pre-fill target from ?target= query param (do not auto-submit without explicit consent)
   useEffect(() => {
     const qTarget = searchParams.get('target');
     if (qTarget && details && slug !== "ssrf-collaborator") {
       setTarget(qTarget);
-      triggerScan(qTarget);
     }
-  }, [searchParams, slug]);
+  }, [searchParams, slug, details]);
+
+  // Render Cloudflare Turnstile widget for anonymous scans when VITE_TURNSTILE_SITE_KEY is set
+  useEffect(() => {
+    if (user || !turnstileSiteKey || slug === 'ssrf-collaborator') return;
+    const renderWidget = () => {
+      if (!window.turnstile || !turnstileRef.current) return;
+      if (turnstileWidgetId.current !== null) {
+        window.turnstile.remove(turnstileWidgetId.current);
+      }
+      turnstileWidgetId.current = window.turnstile.render(turnstileRef.current, {
+        sitekey: turnstileSiteKey,
+        theme: 'dark',
+        callback: (t) => setTurnstileToken(t),
+        'expired-callback': () => setTurnstileToken(''),
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+      return;
+    }
+
+    const scriptId = 'cf-turnstile-script';
+    let script = document.getElementById(scriptId);
+    if (!script) {
+      script = document.createElement('script');
+      script.id = scriptId;
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+    script.addEventListener('load', renderWidget);
+    return () => {
+      script.removeEventListener('load', renderWidget);
+    };
+  }, [user, turnstileSiteKey, slug]);
 
   // Load fuzzer feature flag when viewing directory-fuzzer
   useEffect(() => {
@@ -396,27 +446,52 @@ export default function ScannerPage() {
           {/* Target Input form */}
           <form
             onSubmit={(e) => { e.preventDefault(); triggerScan(); }}
-            className="flex flex-col sm:flex-row gap-3 border border-gray-800 bg-cyber-card p-3 rounded glass-panel"
+            className="space-y-3 border border-gray-800 bg-cyber-card p-3 rounded glass-panel"
           >
-            <div className="flex-1 flex items-center gap-2 border border-gray-900 bg-black/40 rounded px-3 py-2.5 focus-within:border-cyber-cyan transition-colors">
-              <Terminal className="h-4 w-4 text-cyber-cyan" />
-              <input
-                type="text"
-                placeholder={`Target Domain/URL (e.g. ${details.placeholder})`}
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-                disabled={status === 'queued' || status === 'running'}
-                className="w-full bg-transparent focus:outline-none text-sm text-white font-mono placeholder-gray-600"
-              />
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="flex-1 flex items-center gap-2 border border-gray-900 bg-black/40 rounded px-3 py-2.5 focus-within:border-cyber-cyan transition-colors">
+                <Terminal className="h-4 w-4 text-cyber-cyan" />
+                <input
+                  type="text"
+                  placeholder={`Target Domain/URL (e.g. ${details.placeholder})`}
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  disabled={status === 'queued' || status === 'running'}
+                  className="w-full bg-transparent focus:outline-none text-sm text-white font-mono placeholder-gray-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={
+                  status === 'queued' ||
+                  status === 'running' ||
+                  !target.trim() ||
+                  !authorizedConsent ||
+                  (!user && Boolean(turnstileSiteKey) && !turnstileToken)
+                }
+                className="rounded bg-cyber-cyan px-6 py-2.5 font-mono text-xs font-bold text-black shadow-neon-cyan hover:bg-cyber-cyan/80 disabled:opacity-50 transition-all flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <Play className="h-3.5 w-3.5 fill-black" />
+                RUN DIAGNOSTIC
+              </button>
             </div>
-            <button
-              type="submit"
-              disabled={status === 'queued' || status === 'running' || !target.trim()}
-              className="rounded bg-cyber-cyan px-6 py-2.5 font-mono text-xs font-bold text-black shadow-neon-cyan hover:bg-cyber-cyan/80 disabled:opacity-50 transition-all flex items-center justify-center gap-1.5 shrink-0"
-            >
-              <Play className="h-3.5 w-3.5 fill-black" />
-              RUN DIAGNOSTIC
-            </button>
+
+            <label className="flex items-center gap-2 px-1 text-xs font-mono text-gray-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                required
+                checked={authorizedConsent}
+                onChange={(e) => setAuthorizedConsent(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-700 bg-black/60 accent-cyber-cyan"
+              />
+              <span>I own or am authorized to test this target</span>
+            </label>
+
+            {!user && turnstileSiteKey && (
+              <div className="pt-1">
+                <div ref={turnstileRef} />
+              </div>
+            )}
           </form>
 
           {/* Terminal Console */}

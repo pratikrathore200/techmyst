@@ -3,9 +3,11 @@ import time
 import uuid
 import hmac
 import hashlib
+import ipaddress
 import logging
 import smtplib
 import urllib.parse
+from datetime import datetime, timezone
 from email.message import EmailMessage
 import httpx
 from typing import Dict, Any, List, Optional
@@ -73,9 +75,58 @@ def check_rate_limit(key: str, limit: int, window_seconds: int = 60):
     RATE_LIMIT_STORE[key].append(now)
     return True
 
+def get_real_client_ip(request: Request) -> str:
+    """Extract the real client IP behind Railway/Cloudflare reverse proxies."""
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        candidate = xff.split(",")[0].strip()
+        try:
+            ipaddress.ip_address(candidate)
+            return candidate
+        except ValueError:
+            pass
+
+    x_real_ip = request.headers.get("x-real-ip")
+    if x_real_ip:
+        candidate = x_real_ip.strip()
+        try:
+            ipaddress.ip_address(candidate)
+            return candidate
+        except ValueError:
+            pass
+
+    return request.client.host if request.client else "unknown"
+
+
+async def verify_turnstile_token(token: Optional[str], client_ip: str) -> None:
+    """Verify Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured."""
+    secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+    if not secret:
+        return
+
+    if not token or not token.strip():
+        raise HTTPException(status_code=400, detail="CAPTCHA verification is required for anonymous scans.")
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data={"secret": secret, "response": token.strip(), "remoteip": client_ip},
+            )
+            outcome = res.json() if res.status_code == 200 else {}
+    except Exception as e:
+        logger.error(f"Turnstile verification error: {e}")
+        raise HTTPException(status_code=503, detail="CAPTCHA verification service unavailable.")
+
+    if not outcome.get("success"):
+        raise HTTPException(status_code=403, detail="CAPTCHA verification failed. Please try again.")
+
+
 # --- API Models ---
 class ScanRequest(BaseModel):
     target: str
+    authorized_consent: bool = False
+    turnstile_token: Optional[str] = None
 
 class ContactRequest(BaseModel):
     name: str
@@ -136,6 +187,7 @@ def health_check():
         "database": "supabase" if db.use_supabase else "sqlite",
         "auth_configured": is_auth_configured(),
         "fuzzer_enabled": is_fuzzer_enabled(),
+        "turnstile_enabled": bool(os.getenv("TURNSTILE_SECRET_KEY", "").strip()),
     }
 
 
@@ -186,7 +238,13 @@ async def start_scan(
             detail="Directory/Path Fuzzer is currently disabled (coming soon).",
         )
 
-    client_ip = request.client.host if request.client else "unknown"
+    if not request_data.authorized_consent:
+        raise HTTPException(
+            status_code=400,
+            detail="You must confirm that you own or are authorized to test this target.",
+        )
+
+    client_ip = get_real_client_ip(request)
 
     if tool_slug in ACTIVE_TOOLS:
         # Active scanners require a verified logged-in user AND verified domain ownership
@@ -210,18 +268,32 @@ async def start_scan(
     else:
         # Passive tools remain open for any public URL (optional authenticated user)
         user_id = verify_bearer_token(authorization, required=False)
-            
-    # Apply Rate Limiting: Free/Anon = 5 per minute, logged in = 20 per minute
-    limit = 20 if user_id else 5
-    rl_key = f"{client_ip}:{tool_slug}" if not user_id else f"{user_id}:{tool_slug}"
-    if not check_rate_limit(rl_key, limit=limit, window_seconds=60):
-        raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute before running another scan.")
 
-    # Generate Scan ID and queue background task
+    # Require Turnstile CAPTCHA on anonymous scans when configured
+    if user_id is None:
+        await verify_turnstile_token(request_data.turnstile_token, client_ip)
+
+    # Enforce BOTH per-IP and per-user rate limits
+    ip_limit = 30 if user_id else 5
+    if not check_rate_limit(f"ip:{client_ip}:{tool_slug}", limit=ip_limit, window_seconds=60):
+        raise HTTPException(status_code=429, detail="IP rate limit exceeded. Please wait a minute before running another scan.")
+
+    if user_id and not check_rate_limit(f"user:{user_id}:{tool_slug}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Account rate limit exceeded. Please wait a minute before running another scan.")
+
+    # Generate Scan ID and queue background task with logged authorization consent
     scan_id = str(uuid.uuid4())
+    consent_at = datetime.now(timezone.utc).isoformat()
     try:
         # Create scan record in database
-        db.create_scan(scan_id=scan_id, tool_slug=tool_slug, target=request_data.target, user_id=user_id)
+        db.create_scan(
+            scan_id=scan_id,
+            tool_slug=tool_slug,
+            target=request_data.target,
+            user_id=user_id,
+            consent_ip=client_ip,
+            consent_at=consent_at,
+        )
         # Schedule scanner background execution
         background_tasks.add_task(run_scan_background, scan_id, tool_slug, request_data.target)
         return {
@@ -383,7 +455,7 @@ async def get_hacker_news():
 # 6. SSRF Callback Listener (Public Callback Url)
 @app.api_route("/api/callback/{token}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"])
 async def ssrf_callback_handler(token: str, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_real_client_ip(request)
     
     # 1. Rate limit check per token (Max 100 callbacks per hour to prevent DB flooding)
     # We query the DB for this token's callbacks count
@@ -484,7 +556,7 @@ def _send_lead_email(lead_data: ContactRequest) -> bool:
 # 9. Contact Form Leads
 @app.post("/api/contact")
 async def receive_contact_lead(lead_data: ContactRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_real_client_ip(request)
     if not check_rate_limit(f"{client_ip}:contact", limit=10, window_seconds=3600):
         raise HTTPException(status_code=429, detail="Too many contact submissions. Please wait before trying again.")
 
@@ -515,7 +587,7 @@ async def receive_contact_lead(lead_data: ContactRequest, request: Request):
 
 @app.post("/api/waitlist")
 def join_waitlist(waitlist_data: WaitlistRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_real_client_ip(request)
     if not check_rate_limit(f"{client_ip}:waitlist", limit=10, window_seconds=3600):
         raise HTTPException(status_code=429, detail="Too many waitlist requests. Please try again later.")
 
@@ -589,7 +661,7 @@ async def get_openrouter_free_models() -> List[str]:
 
 @app.post("/api/chat")
 async def chat_interaction(chat_req: ChatRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_real_client_ip(request)
     
     # Rate limit chatbot to 30 interactions per IP per hour
     if not check_rate_limit(f"{client_ip}:chat", limit=30, window_seconds=3600):
