@@ -45,14 +45,16 @@ export default function Home() {
   const [target, setTarget] = useState('');
   const [selectedSlug, setSelectedSlug] = useState('headers-checker');
   const [stats, setStats] = useState(null);
+  const [fuzzerEnabled, setFuzzerEnabled] = useState(false);
   const navigate = useNavigate();
 
   const activeTool = QUICK_TOOLS.find((t) => t.slug === selectedSlug) || QUICK_TOOLS[0];
 
   useEffect(() => {
+    const baseUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
     const loadStats = async () => {
       try {
-        const res = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/stats`);
+        const res = await fetch(`${baseUrl}/api/stats`);
         if (!res.ok) return;
         const data = await res.json();
         if (data.success && data.stats) {
@@ -62,7 +64,18 @@ export default function Home() {
         // Leave stats null when backend is unreachable rather than showing fake counts
       }
     };
+    const loadHealth = async () => {
+      try {
+        const res = await fetch(`${baseUrl}/api/health`);
+        if (!res.ok) return;
+        const data = await res.json();
+        setFuzzerEnabled(Boolean(data.fuzzer_enabled));
+      } catch {
+        setFuzzerEnabled(false);
+      }
+    };
     loadStats();
+    loadHealth();
   }, []);
 
   const handleQuickScan = (e) => {
@@ -129,7 +142,7 @@ export default function Home() {
         {/* Quick Scan Input with Tool Selector */}
         <form onSubmit={handleQuickScan} className="mx-auto max-w-2xl mt-8 space-y-3 text-left">
           <div className="flex flex-wrap justify-center gap-2 font-mono text-[11px]">
-            {QUICK_TOOLS.map((tool) => (
+            {QUICK_TOOLS.filter((t) => fuzzerEnabled || t.slug !== 'directory-fuzzer').map((tool) => (
               <button
                 key={tool.slug}
                 type="button"
@@ -221,9 +234,16 @@ export default function Home() {
               className="flex flex-col justify-between rounded border border-gray-850 bg-cyber-card p-6 glass-panel neon-border-cyan transition-all"
             >
               <div className="space-y-4">
-                <span className="flex h-12 w-12 items-center justify-center rounded bg-gray-900 border border-gray-800">
-                  {feat.icon}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex h-12 w-12 items-center justify-center rounded bg-gray-900 border border-gray-800">
+                    {feat.icon}
+                  </span>
+                  {feat.slug === 'directory-fuzzer' && !fuzzerEnabled && (
+                    <span className="rounded border border-cyber-purple/40 bg-cyber-purple/10 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-cyber-purple">
+                      Coming soon
+                    </span>
+                  )}
+                </div>
                 <h3 className="text-lg font-bold text-white">{feat.title}</h3>
                 <p className="text-xs text-gray-400 leading-relaxed">{feat.desc}</p>
               </div>

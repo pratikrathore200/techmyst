@@ -124,12 +124,18 @@ async def startup_event():
 
 # --- API Routes ---
 
+def is_fuzzer_enabled() -> bool:
+    """Feature flag controlling Directory/Path Fuzzer availability (default False)."""
+    return os.getenv("ENABLE_FUZZER", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
 @app.get("/api/health")
 def health_check():
     return {
         "status": "healthy",
         "database": "supabase" if db.use_supabase else "sqlite",
         "auth_configured": is_auth_configured(),
+        "fuzzer_enabled": is_fuzzer_enabled(),
     }
 
 
@@ -147,6 +153,14 @@ def get_platform_stats():
 def get_tools_list():
     try:
         tools = db.get_tools()
+        fuzzer_on = is_fuzzer_enabled()
+        for tool in tools:
+            if tool.get("slug") == "directory-fuzzer":
+                tool["enabled"] = fuzzer_on
+                tool["coming_soon"] = not fuzzer_on
+            else:
+                tool["enabled"] = True
+                tool["coming_soon"] = False
         return {"success": True, "tools": tools}
     except Exception as e:
         logger.error(f"API Error fetching tools: {e}")
@@ -165,6 +179,12 @@ async def start_scan(
     valid_slugs = ACTIVE_TOOLS | PASSIVE_TOOLS
     if tool_slug not in valid_slugs:
         raise HTTPException(status_code=400, detail="Invalid scanner slug.")
+
+    if tool_slug == "directory-fuzzer" and not is_fuzzer_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Directory/Path Fuzzer is currently disabled (coming soon).",
+        )
 
     client_ip = request.client.host if request.client else "unknown"
 

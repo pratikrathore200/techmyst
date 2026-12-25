@@ -418,7 +418,9 @@ class BaseScanner:
             follow_redirects=False,
             allow_cross_host_redirects=allow_cross_host_redirects,
             timeout=clamped_timeout,
-            headers={"User-Agent": "TechMystScanner/1.0 (+https://techmyst.netlify.app/terms)"},
+            headers={
+                "User-Agent": "TechMystScanner/1.0 (+https://techmyst.netlify.app/terms; abuse: pratikrathore200@gmail.com)"
+            },
         )
 
     def get_sync_client(self, timeout: float = 10.0) -> httpx.Client:

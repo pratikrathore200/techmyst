@@ -310,3 +310,66 @@ async def test_active_secrets_scanner_blocks_cross_host_redirects(monkeypatch):
     assert res["success"] is False
     assert "Cross-host redirect" in res["error"]
     assert requested_hosts == ["verified.example"]
+
+
+@pytest.mark.asyncio
+async def test_fuzzer_enforces_200_request_cap_concurrency_3_and_delay(monkeypatch):
+    import asyncio
+    from app.scanners import fuzzer as fuzzer_mod
+
+    monkeypatch.setattr("app.scanners.base.safe_resolve", lambda host: "93.184.216.34")
+    # Force an oversized wordlist > 200 to prove 4 wildcard probes + 196 paths = 200 total cap
+    monkeypatch.setattr(fuzzer_mod, "PATHS_TO_FUZZ", [f"path_{i}" for i in range(250)])
+
+    sleep_calls = []
+
+    async def fake_sleep(delay):
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    in_flight = 0
+    max_in_flight = 0
+    total_requests = 0
+    client_flags = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal total_requests
+        total_requests += 1
+        return httpx.Response(404, text="not found")
+
+    scanner = fuzzer_mod.FuzzerScanner()
+    monkeypatch.setattr(scanner, "validate_target_url", lambda target: "https://verified.example/")
+
+    class CountingTransport(httpx.MockTransport):
+        async def handle_async_request(self, request):
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                return await super().handle_async_request(request)
+            finally:
+                in_flight -= 1
+
+    from app.scanners.base import SafeAsyncClient
+
+    def fake_get_client(timeout=10.0, allow_cross_host_redirects=True):
+        client_flags.append(allow_cross_host_redirects)
+        return SafeAsyncClient(
+            transport=CountingTransport(handler),
+            allow_cross_host_redirects=allow_cross_host_redirects,
+            timeout=timeout,
+        )
+
+    monkeypatch.setattr(scanner, "get_async_client", fake_get_client)
+
+    res = await scanner.run("https://verified.example")
+    assert res["success"] is True
+    assert client_flags == [False]
+    assert max_in_flight <= 3
+    # 4 wildcard probes + 196 path checks = 200 total requests
+    assert total_requests == 200
+    assert res["requests_sent"] == 200
+    assert res["paths_scanned"] == 196
+    assert all(d == 0.25 for d in sleep_calls)
+    assert len(sleep_calls) >= 196

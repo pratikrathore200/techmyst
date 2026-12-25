@@ -230,3 +230,43 @@ async def test_domain_verify_uses_safe_client(monkeypatch):
     assert await domain_verify.verify_well_known_file("example.com", "techmyst-verify=tok123") is True
     assert len(used_clients) == 2
     assert all(c is SafeAsyncClient for c in used_clients)
+
+
+def test_fuzzer_feature_flag_default_off_and_verified_when_on(isolated_client, monkeypatch):
+    secret = "super-secret-supabase-jwt-test-key-32bytes"
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
+    monkeypatch.delenv("ENABLE_FUZZER", raising=False)
+
+    async def noop_bg(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
+
+    assert isolated_client.get("/api/health").json()["fuzzer_enabled"] is False
+
+    valid_jwt = jwt.encode(
+        {"sub": "user-fuzz-1", "aud": "authenticated", "exp": int(time.time()) + 300},
+        secret,
+        algorithm="HS256",
+    )
+    auth_headers = {"Authorization": f"Bearer {valid_jwt}"}
+    main_module.db.create_or_get_domain_challenge("user-fuzz-1", "example.com", "techmyst-verify=x")
+    main_module.db.mark_domain_verified("user-fuzz-1", "example.com", "dns_txt")
+
+    # Disabled by default -> 503 even with verified domain
+    disabled_res = isolated_client.post(
+        "/api/scan/directory-fuzzer",
+        json={"target": "https://example.com"},
+        headers=auth_headers,
+    )
+    assert disabled_res.status_code == 503
+
+    # Enabled via env -> works for verified domain
+    monkeypatch.setenv("ENABLE_FUZZER", "true")
+    assert isolated_client.get("/api/health").json()["fuzzer_enabled"] is True
+    enabled_res = isolated_client.post(
+        "/api/scan/directory-fuzzer",
+        json={"target": "https://example.com"},
+        headers=auth_headers,
+    )
+    assert enabled_res.status_code == 200

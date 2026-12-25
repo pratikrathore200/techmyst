@@ -47,6 +47,7 @@ export default function ScannerPage() {
   
   const details = SCANNER_DETAILS[slug];
   const isActiveTool = slug === 'js-secrets-scanner' || slug === 'directory-fuzzer';
+  const [fuzzerEnabled, setFuzzerEnabled] = useState(false);
   
   // State for normal scanners
   const [target, setTarget] = useState('');
@@ -162,6 +163,15 @@ export default function ScannerPage() {
       triggerScan(qTarget);
     }
   }, [searchParams, slug]);
+
+  // Load fuzzer feature flag when viewing directory-fuzzer
+  useEffect(() => {
+    if (slug !== 'directory-fuzzer') return;
+    fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/api/health`)
+      .then((res) => res.json())
+      .then((data) => setFuzzerEnabled(Boolean(data.fuzzer_enabled)))
+      .catch(() => setFuzzerEnabled(false));
+  }, [slug]);
 
   // Load SSRF callbacks if collaborator is selected
   useEffect(() => {
@@ -343,6 +353,16 @@ export default function ScannerPage() {
               </div>
             </div>
           )}
+        </div>
+      ) : slug === 'directory-fuzzer' && !fuzzerEnabled ? (
+        <div className="rounded border border-cyber-purple/30 bg-cyber-purple/5 p-8 text-center font-mono space-y-3">
+          <span className="inline-block rounded border border-cyber-purple/40 bg-cyber-purple/10 px-3 py-1 text-[10px] font-bold uppercase tracking-widest text-cyber-purple">
+            COMING SOON
+          </span>
+          <h2 className="text-lg font-bold text-white uppercase">Directory / Path Fuzzer</h2>
+          <p className="text-xs text-gray-400 max-w-lg mx-auto leading-relaxed">
+            This scanner is currently disabled by default while safety controls are rolled out. When enabled, it runs only on verified domains with a bounded built-in wordlist.
+          </p>
         </div>
       ) : (
         /* --- Active Scanners Panel --- */

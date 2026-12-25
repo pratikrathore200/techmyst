@@ -14,7 +14,7 @@ export default function Tools() {
   const localTools = [
     { name: "Headers Checker", slug: "headers-checker", category: "Security", description: "Audit HTTP response security headers for CSP, HSTS, X-Frame-Options configurations.", is_native: true, url: "/tools/headers-checker" },
     { name: "Subdomain Enumerator", slug: "subdomain-enumerator", category: "Security", description: "Query passive crt.sh certificate logs and API endpoints for target subdomains.", is_native: true, url: "/tools/subdomain-enumerator" },
-    { name: "Path Fuzzer", slug: "directory-fuzzer", category: "Security", description: "Perform concurrency-controlled fuzzing on target web paths to locate files.", is_native: true, url: "/tools/directory-fuzzer" },
+    { name: "Path Fuzzer", slug: "directory-fuzzer", category: "Security", description: "Perform concurrency-controlled fuzzing on target web paths to locate files.", is_native: true, coming_soon: true, url: "/tools/directory-fuzzer" },
     { name: "JS Secrets Scanner", slug: "js-secrets-scanner", category: "Security", description: "Download and parse Javascript files to find exposed secrets and tokens.", is_native: true, url: "/tools/js-secrets-scanner" },
     { name: "CORS Checker", slug: "cors-checker", category: "Security", description: "Evaluate cross-origin configuration policies for reflection leaks.", is_native: true, url: "/tools/cors-checker" },
     { name: "SSRF Collaborator", slug: "ssrf-collaborator", category: "Security", description: "Generate custom callback listeners to identify server-side request behavior.", is_native: true, url: "/tools/ssrf-collaborator" },
@@ -148,7 +148,11 @@ export default function Tools() {
                     {tool.category}
                   </span>
                   
-                  {tool.is_native ? (
+                  {tool.coming_soon ? (
+                    <span className="text-[10px] font-mono text-cyber-purple border border-cyber-purple/30 bg-cyber-purple/10 rounded px-1.5 py-0.5 font-semibold">
+                      COMING SOON
+                    </span>
+                  ) : tool.is_native ? (
                     <span className="flex items-center gap-1 text-[10px] font-mono text-cyber-cyan font-semibold">
                       <ShieldCheck className="h-3.5 w-3.5" />
                       NATIVE SCANNER
