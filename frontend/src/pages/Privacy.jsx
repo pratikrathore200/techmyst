@@ -6,7 +6,7 @@ export default function Privacy() {
     <div className="mx-auto max-w-4xl px-4 py-16 space-y-8 font-sans">
       <PageMeta
         title="Privacy Policy"
-        description="TechMyst Privacy Policy describing what scan, contact, and waitlist data is stored."
+        description="TechMyst Privacy Policy describing what scan, consent, domain verification, contact, and waitlist data is stored."
         path="/privacy"
       />
 
@@ -20,7 +20,10 @@ export default function Privacy() {
         <section className="space-y-2">
           <h2 className="text-base font-bold text-white font-mono uppercase">1. Information We Collect</h2>
           <p className="text-gray-400">
-            When you submit a scan target, TechMyst stores the target URL or domain, scan status, and masked scan output in our backend database so you can retrieve the result.
+            When you submit a scan, TechMyst stores the target URL or domain, scan status, masked scan output, and your authorization confirmation timestamp and client IP address for abuse prevention and auditability.
+          </p>
+          <p className="text-gray-400">
+            When logged-in users verify domain ownership for active tools, we store the domain name, verification token, verification method (DNS TXT or well-known file), and verification timestamp.
           </p>
           <p className="text-gray-400">
             When you submit the contact form or Pro waitlist form, we store the name, email address, subject, and message you provide.
@@ -28,23 +31,23 @@ export default function Privacy() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-base font-bold text-white font-mono uppercase">2. Rate Limiting &amp; Security Logs</h2>
+          <h2 className="text-base font-bold text-white font-mono uppercase">2. Rate Limiting, Proxy IP &amp; CAPTCHA</h2>
           <p className="text-gray-400">
-            Your IP address is processed in memory for rate limiting and abuse prevention on scan, contact, waitlist, and callback endpoints. SSRF callback logs expire and are purged after 30 days.
+            Your real client IP address (resolved behind our hosting proxy) is used for per-IP and per-account rate limiting and consent logging. Anonymous scans may also use Cloudflare Turnstile to prevent automated abuse. SSRF callback logs expire and are purged after 30 days.
           </p>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-base font-bold text-white font-mono uppercase">3. Secrets Redaction</h2>
+          <h2 className="text-base font-bold text-white font-mono uppercase">3. Secrets Redaction &amp; Credentials</h2>
           <p className="text-gray-400">
-            The JS Secrets Scanner masks detected credential values to at most their first 4 characters before saving or returning snippets. Raw full secrets are never stored.
+            The JS Secrets Scanner masks detected credential values to at most their first 4 characters before saving or returning snippets. Raw full secrets are never stored. Outbound scanner requests strip authentication and cookie headers and never forward user credentials.
           </p>
         </section>
 
         <section className="space-y-2">
           <h2 className="text-base font-bold text-white font-mono uppercase">4. Third-Party Services</h2>
           <p className="text-gray-400">
-            Depending on which features you use, requests may query public certificate/DNS APIs (crt.sh, HackerTarget), Hacker News Firebase API, Supabase for authentication/storage (when configured), and OpenRouter for AI chat (when configured).
+            Depending on which features you use, requests may query public certificate/DNS APIs (crt.sh, HackerTarget, Cloudflare/Google DNS-over-HTTPS), Cloudflare Turnstile, Hacker News Firebase API, Supabase for authentication/storage (when configured), and OpenRouter for AI chat (when configured).
           </p>
         </section>
 
