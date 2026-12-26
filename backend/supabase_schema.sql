@@ -97,3 +97,12 @@ CREATE TABLE IF NOT EXISTS profiles (
     stripe_or_razorpay_customer_id TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Enable Row Level Security on all tables (no public policies; backend uses service role key)
+ALTER TABLE scans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ssrf_callbacks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tools ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contact_leads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE waitlist ENABLE ROW LEVEL SECURITY;
+ALTER TABLE verified_domains ENABLE ROW LEVEL SECURITY;
+ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
