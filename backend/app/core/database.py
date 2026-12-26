@@ -61,7 +61,7 @@ class TechMystDB:
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS ssrf_callbacks (
             id TEXT PRIMARY KEY,
-            token TEXT UNIQUE NOT NULL,
+            token TEXT NOT NULL,
             user_id TEXT,
             request_ip TEXT,
             request_headers TEXT, -- JSON string
@@ -70,6 +70,7 @@ class TechMystDB:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ssrf_callbacks_token ON ssrf_callbacks(token)")
         
         # Tools table
         cursor.execute("""
@@ -262,18 +263,72 @@ class TechMystDB:
             conn.close()
             return {"id": token_id, "token": token, "user_id": user_id}
 
+    def get_ssrf_token_status(self, token: str) -> str:
+        """Return 'valid', 'expired' (>1h old), or 'not_found' for an SSRF callback token."""
+        from datetime import datetime, timedelta, timezone
+
+        created_raw = None
+        if self.use_supabase:
+            res = (
+                self.supabase_client.table("ssrf_callbacks")
+                .select("created_at")
+                .eq("token", token)
+                .is_("request_ip", "null")
+                .order("created_at", desc=False)
+                .limit(1)
+                .execute()
+            )
+            if not res.data:
+                return "not_found"
+            created_raw = res.data[0].get("created_at")
+        else:
+            conn = self.get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT created_at FROM ssrf_callbacks WHERE token = ? AND request_ip IS NULL ORDER BY created_at ASC LIMIT 1",
+                (token,),
+            )
+            row = cursor.fetchone()
+            conn.close()
+            if not row:
+                return "not_found"
+            created_raw = row[0]
+
+        if not created_raw:
+            return "not_found"
+
+        if isinstance(created_raw, datetime):
+            created_dt = created_raw if created_raw.tzinfo else created_raw.replace(tzinfo=timezone.utc)
+        else:
+            text = str(created_raw).strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                created_dt = datetime.fromisoformat(text)
+            except ValueError:
+                created_dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+            if created_dt.tzinfo is None:
+                created_dt = created_dt.replace(tzinfo=timezone.utc)
+
+        if datetime.now(timezone.utc) - created_dt > timedelta(hours=1):
+            return "expired"
+        return "valid"
+
     def count_callbacks_in_last_hour(self, token: str) -> int:
         if self.use_supabase:
-            # We can use RPC or query with filter
-            # For simplicity, filter by token and check count
-            # Since standard Supabase client count is easy:
-            res = self.supabase_client.table("ssrf_callbacks").select("id", count="exact").eq("token", token).execute()
+            res = (
+                self.supabase_client.table("ssrf_callbacks")
+                .select("id", count="exact")
+                .eq("token", token)
+                .not_.is_("request_ip", "null")
+                .execute()
+            )
             return res.count or 0
         else:
             conn = self.get_sqlite_conn()
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT COUNT(*) FROM ssrf_callbacks WHERE token = ? AND created_at >= datetime('now', '-1 hour')",
+                "SELECT COUNT(*) FROM ssrf_callbacks WHERE token = ? AND request_ip IS NOT NULL AND created_at >= datetime('now', '-1 hour')",
                 (token,)
             )
             count = cursor.fetchone()[0]

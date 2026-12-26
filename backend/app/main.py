@@ -453,12 +453,25 @@ async def get_hacker_news():
         raise HTTPException(status_code=502, detail="Failed to fetch tech news feed from Hacker News.")
 
 # 6. SSRF Callback Listener (Public Callback Url)
+MAX_CALLBACK_BODY_BYTES = 10000
+
+
 @app.api_route("/api/callback/{token}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"])
 async def ssrf_callback_handler(token: str, request: Request):
     client_ip = get_real_client_ip(request)
-    
-    # 1. Rate limit check per token (Max 100 callbacks per hour to prevent DB flooding)
-    # We query the DB for this token's callbacks count
+
+    # 1. Per-IP rate limit to prevent unauthenticated DB flooding
+    if not check_rate_limit(f"{client_ip}:callback", limit=60, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many callback requests.")
+
+    # 2. Enforce token existence and 1-hour expiry
+    token_status = db.get_ssrf_token_status(token)
+    if token_status == "not_found":
+        raise HTTPException(status_code=404, detail="Callback token not found.")
+    if token_status == "expired":
+        raise HTTPException(status_code=410, detail="Callback token has expired.")
+
+    # 3. Cap stored requests per token (max 100)
     try:
         count = db.count_callbacks_in_last_hour(token)
         if count >= 100:
@@ -468,21 +481,23 @@ async def ssrf_callback_handler(token: str, request: Request):
         raise
     except Exception as e:
         logger.error(f"Error checking callback rate limit: {e}")
-        # Continue logging in case DB count fails, but log error
 
-    # 2. Extract request metadata
+    # 4. Extract request metadata and read body with strict 10KB cap
     method = request.method
     headers = dict(request.headers)
-    
-    # Read body safely
-    body = ""
+
+    body_chunks = bytearray()
     try:
-        body_bytes = await request.body()
-        body = body_bytes.decode("utf-8", errors="replace")[:10000] # Cap body at 10KB
+        async for chunk in request.stream():
+            remaining = MAX_CALLBACK_BODY_BYTES - len(body_chunks)
+            if remaining <= 0:
+                break
+            body_chunks.extend(chunk[:remaining])
+        body = bytes(body_chunks).decode("utf-8", errors="replace")
     except Exception as e:
         body = f"[Error reading body: {e}]"
 
-    # 3. Log callback to database
+    # 5. Log callback to database
     try:
         db.log_ssrf_callback(token=token, ip=client_ip, method=method, headers=headers, body=body)
         return {"status": "ok", "logged": True}

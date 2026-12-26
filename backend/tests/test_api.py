@@ -335,3 +335,55 @@ def test_consent_required_and_proxy_ip_rate_limit_and_turnstile(isolated_client,
         headers={"X-Forwarded-For": "198.51.100.25, 10.0.0.1"},
     )
     assert other_ip.status_code == 200
+
+
+def test_ssrf_callback_expiry_caps_and_rate_limit(isolated_client, monkeypatch):
+    secret = "super-secret-supabase-jwt-test-key-32bytes"
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
+
+    # Unknown token -> 404
+    assert isolated_client.get("/api/callback/nonexistent-token").status_code == 404
+
+    valid_jwt = jwt.encode(
+        {"sub": "user-ssrf-1", "aud": "authenticated", "exp": int(time.time()) + 300},
+        secret,
+        algorithm="HS256",
+    )
+    auth_headers = {"Authorization": f"Bearer {valid_jwt}"}
+
+    gen = isolated_client.post("/api/scan/ssrf/generate", headers=auth_headers)
+    assert gen.status_code == 200
+    token = gen.json()["token"]
+
+    # Body > 10KB is capped at 10KB and multiple callbacks per token are allowed
+    large_body = "A" * 20000
+    r1 = isolated_client.post(f"/api/callback/{token}", content=large_body)
+    assert r1.status_code == 200
+    r2 = isolated_client.post(f"/api/callback/{token}", content="second")
+    assert r2.status_code == 200
+
+    history = isolated_client.get("/api/scan/ssrf/history", headers=auth_headers).json()["callbacks"]
+    assert len(history) == 2
+    assert all(len(c["request_body"]) <= 10000 for c in history)
+
+    # Per-token cap (100 stored callbacks)
+    with monkeypatch.context() as mp:
+        mp.setattr(main_module.db, "count_callbacks_in_last_hour", lambda t: 100)
+        assert isolated_client.get(f"/api/callback/{token}").status_code == 429
+
+    # Expired token (>1h old) -> 410
+    conn = main_module.db.get_sqlite_conn()
+    conn.execute(
+        "UPDATE ssrf_callbacks SET created_at = datetime('now', '-2 hours') WHERE token = ? AND request_ip IS NULL",
+        (token,),
+    )
+    conn.commit()
+    conn.close()
+    assert isolated_client.get(f"/api/callback/{token}").status_code == 410
+
+    # Per-IP rate limit (60/min)
+    main_module.RATE_LIMIT_STORE.clear()
+    for _ in range(60):
+        res = isolated_client.get("/api/callback/unknown-tok", headers={"X-Forwarded-For": "203.0.113.55"})
+        assert res.status_code == 404
+    assert isolated_client.get("/api/callback/unknown-tok", headers={"X-Forwarded-For": "203.0.113.55"}).status_code == 429
