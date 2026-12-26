@@ -40,11 +40,13 @@ app = FastAPI(
 
 # CORS Configuration
 # Accept credentials for user auth (Supabase JWTs)
-origins = [
+_default_origins = [
     "http://localhost:5173",
     "https://techmyst.netlify.app",
     "https://techmyst.com",
 ]
+_extra_origins = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+origins = list(dict.fromkeys(_default_origins + _extra_origins))
 
 app.add_middleware(
     CORSMiddleware,
