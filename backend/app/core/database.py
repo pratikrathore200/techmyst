@@ -16,7 +16,7 @@ class TechMystDB:
     def __init__(self):
         self.use_supabase = bool(SUPABASE_URL and SUPABASE_KEY)
         self.supabase_client: Optional[Client] = None
-        self.sqlite_conn_str = "techmyst.db"
+        self.sqlite_conn_str = os.getenv("SQLITE_DB_PATH", "techmyst.db")
         
         if self.use_supabase:
             try:
@@ -27,7 +27,10 @@ class TechMystDB:
                 self.use_supabase = False
                 
         if not self.use_supabase:
-            logger.info("Database: Using local SQLite database (techmyst.db) for development.")
+            db_dir = os.path.dirname(self.sqlite_conn_str)
+            if db_dir:
+                os.makedirs(db_dir, exist_ok=True)
+            logger.info(f"Database: Using local SQLite database ({self.sqlite_conn_str}) for development.")
             self._init_sqlite()
 
     def _init_sqlite(self):
