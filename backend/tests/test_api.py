@@ -387,3 +387,30 @@ def test_ssrf_callback_expiry_caps_and_rate_limit(isolated_client, monkeypatch):
         res = isolated_client.get("/api/callback/unknown-tok", headers={"X-Forwarded-For": "203.0.113.55"})
         assert res.status_code == 404
     assert isolated_client.get("/api/callback/unknown-tok", headers={"X-Forwarded-For": "203.0.113.55"}).status_code == 429
+
+
+def test_spoofed_x_forwarded_for_cannot_bypass_rate_limit(isolated_client, monkeypatch):
+    async def noop_bg(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "run_scan_background", noop_bg)
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+
+    # Behind Railway's proxy, the real client IP is appended on the right.
+    # Rotating a spoofed leftmost X-Forwarded-For IP must still hit the 5/min limit.
+    for i in range(5):
+        res = isolated_client.post(
+            "/api/scan/headers-checker",
+            json={"target": "https://example.com", "authorized_consent": True},
+            headers={"X-Forwarded-For": f"192.0.2.{i + 1}, 198.51.100.77, 10.0.0.2"},
+        )
+        assert res.status_code == 200
+        row = main_module.db.get_scan(res.json()["scan_id"])
+        assert row["consent_ip"] == "198.51.100.77"
+
+    blocked = isolated_client.post(
+        "/api/scan/headers-checker",
+        json={"target": "https://example.com", "authorized_consent": True},
+        headers={"X-Forwarded-For": "192.0.2.250, 198.51.100.77, 10.0.0.2"},
+    )
+    assert blocked.status_code == 429

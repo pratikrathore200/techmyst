@@ -75,16 +75,48 @@ def check_rate_limit(key: str, limit: int, window_seconds: int = 60):
     RATE_LIMIT_STORE[key].append(now)
     return True
 
+_INTERNAL_PROXY_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_internal_proxy_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip_obj in net for net in _INTERNAL_PROXY_NETS)
+
+
 def get_real_client_ip(request: Request) -> str:
-    """Extract the real client IP behind Railway/Cloudflare reverse proxies."""
+    """Extract the real client IP behind Railway's reverse proxy.
+
+    Walks X-Forwarded-For from right to left so a client-supplied leftmost
+    value cannot spoof the IP and bypass rate limits. Skips internal/private
+    proxy hops (e.g. 10.x, 172.16.x, 192.168.x, 127.x, 100.64.x) to find the
+    rightmost non-internal client IP, falling back to the rightmost valid IP.
+    """
     xff = request.headers.get("x-forwarded-for")
     if xff:
-        candidate = xff.split(",")[0].strip()
-        try:
-            ipaddress.ip_address(candidate)
-            return candidate
-        except ValueError:
-            pass
+        rightmost_valid = None
+        for raw in reversed(xff.split(",")):
+            candidate = raw.strip()
+            if not candidate:
+                continue
+            try:
+                ip_obj = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if rightmost_valid is None:
+                rightmost_valid = candidate
+            if not _is_internal_proxy_ip(ip_obj):
+                return candidate
+        if rightmost_valid is not None:
+            return rightmost_valid
 
     x_real_ip = request.headers.get("x-real-ip")
     if x_real_ip:
