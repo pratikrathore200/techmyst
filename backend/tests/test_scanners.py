@@ -373,3 +373,30 @@ async def test_fuzzer_enforces_200_request_cap_concurrency_3_and_delay(monkeypat
     assert res["paths_scanned"] == 196
     assert all(d == 0.25 for d in sleep_calls)
     assert len(sleep_calls) >= 196
+
+
+@pytest.mark.asyncio
+async def test_safe_async_client_handles_gzip_without_double_decompression(monkeypatch):
+    import gzip
+    from app.scanners.base import SafeAsyncClient
+
+    monkeypatch.setattr("app.scanners.base.safe_resolve", lambda host: "93.184.216.34")
+    plain_html = b"<html><body><h1>Example Domain</h1></body></html>"
+    compressed = gzip.compress(plain_html)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Encoding": "gzip",
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Length": str(len(compressed)),
+            },
+            content=compressed,
+        )
+
+    async with SafeAsyncClient(transport=httpx.MockTransport(handler)) as client:
+        res = await client.get("https://example.com/")
+        assert res.status_code == 200
+        assert res.content == plain_html
+        assert "Example Domain" in res.text

@@ -280,9 +280,14 @@ class SafeAsyncClient(httpx.AsyncClient):
                 chunks.append(chunk)
 
             body = b"".join(chunks)
+            # aiter_bytes() already decompressed the body; strip content-encoding so
+            # constructing httpx.Response doesn't attempt to decompress it a second time.
+            rebuilt_headers = httpx.Headers(response.headers)
+            while "content-encoding" in rebuilt_headers:
+                del rebuilt_headers["content-encoding"]
             return httpx.Response(
                 status_code=response.status_code,
-                headers=response.headers,
+                headers=rebuilt_headers,
                 content=body,
                 request=request,
                 extensions=response.extensions,
